@@ -817,7 +817,7 @@ const inPreview = window.top !== window;
       </section>
       <section class="card p-6 space-y-3">
         <h3 class="text-xl font-bold text-[#4A3525]">📖 책 전체 분석하기</h3>
-        ${useSupabase ? `<p class="text-[#6B5B4E]">지금까지 모인 말씀과 사진을 모두 읽고 정리한 뒤, 다음 질문을 추천합니다. 1~3분쯤 걸리고, 자료 양에 따라 한 번에 대략 500~2,000원의 AI 사용료가 듭니다.</p>
+        ${useSupabase ? `<p class="text-[#6B5B4E]">지금까지 모인 말씀과 사진을 모두 읽고 정리한 뒤, 다음 질문을 추천합니다. 1~3분쯤 걸립니다. Gemini 무료 사용량 안에서는 돈이 들지 않습니다.</p>
           <div class="flex flex-wrap items-center gap-2">
             ${personPicker("App.pickPersonSilently(this.value)")}
             <label class="font-bold">추천 질문 <select id="ai-count" class="field !w-auto">${[5, 10, 15, 20].map((n) => `<option ${n === 10 ? "selected" : ""}>${n}</option>`).join("")}</select>개</label>

@@ -30,7 +30,7 @@
 | ⚙️ 설정 | 책 정보·목표일, 장 구성·순서·최소 이야기 수, 어르신 추가, 가족 초대(주인), 예전 구술 웹 txt 가져오기 | books, chapters, people, book_people, book_members |
 
 ## 🤖 AI 책 분석 · 맞춤 질문 (2026-12-09 추가)
-📚 모음 → **🤖 AI 책 분석** (주인·편집 가족만). 책 한 권에 모인 말씀 전체와 사진(썸네일)을 Claude 가 한 번에 읽고
+📚 모음 → **🤖 AI 책 분석** (주인·편집 가족만). 책 한 권에 모인 말씀 전체와 사진(썸네일)을 AI(기본 Gemini)가 한 번에 읽고
 요약·자주 나오는 사람·연표·장소·사진 설명·빈 장을 정리한 뒤, 어르신 맞춤 다음 질문을 이유와 함께 추천합니다.
 추천 질문은 가족이 골라 **➕ 질문 목록에 넣기** 를 눌러야 구술 탭에 들어갑니다(출처 "AI 추천").
 
@@ -43,10 +43,12 @@
 
 켜는 순서
 1. SQL Editor 에서 `supabase/ai_2026-12-09.sql` 실행 (지우는 문장 없음)
-2. console.anthropic.com 에서 API 키 발급 → Supabase → Edge Functions → Secrets 에 `ANTHROPIC_API_KEY` 로 저장
+2. aistudio.google.com 에서 API 키 발급 → Supabase → Edge Functions → Secrets 에 `GEMINI_API_KEY` 로 저장
+   (모델 바꾸기: 비밀 `GEMINI_MODEL`. Gemini 키 대신 `ANTHROPIC_API_KEY` 만 있으면 Claude 로 분석)
+   주의: Gemini 무료 사용량으로 보낸 자료는 Google 이 서비스 개선에 쓰고 사람이 볼 수도 있음(Google 약관). 결제 등록한 유료 사용은 해당 없음.
 3. 함수 `book-ai` 배포, **verify_jwt 끔** (새 publishable 키 방식이라 함수 안에서 로그인 사용자를 직접 확인함)
 
-가정: 모델 `claude-opus-5-5`, 사진은 최근 60장까지·480px 썸네일로 보냄, 분석은 백그라운드로 돌고 화면이 4초마다 결과를 확인.
+가정: 모델 `gemini-3.8-flash`(무료 사용량 있음, 2026-12 기준), 사진은 최근 60장까지·480px 썸네일로 보냄, 분석은 백그라운드로 돌고 화면이 4초마다 결과를 확인.
 같은 책 분석이 돌고 있으면 새로 시작하지 않음(중복 과금 방지). 체험 모드에서는 "질문 방식" 저장만 되고 분석은 안 됨.
 
 ## 설계도와 다르게 한 것 / 가정
