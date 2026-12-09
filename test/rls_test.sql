@@ -1,0 +1,38 @@
+\set ON_ERROR_STOP 1
+-- 가족 A(주인), B(편집 초대), C(남)
+insert into auth.users(id,email) values
+ ('aaaaaaaa-0000-0000-0000-000000000001','a@x.kr'),
+ ('bbbbbbbb-0000-0000-0000-000000000002','b@x.kr'),
+ ('cccccccc-0000-0000-0000-000000000003','c@x.kr');
+select count(*) as profiles_auto from profiles;
+
+set role authenticated;
+set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+insert into books(id,title) values ('10000000-0000-0000-0000-000000000001','아버님 자서전');
+select role from book_members;
+insert into people(id,name,default_honorific) values ('20000000-0000-0000-0000-000000000001','김철수','아버님') returning name;
+insert into book_people(book_id,person_id) values ('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001');
+insert into chapters(id,book_id,title,sort_order) values ('30000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','고향과 어린 시절',1);
+insert into questions(id,book_id,chapter_id,text,source) values ('40000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','30000000-0000-0000-0000-000000000001','고향 이야기','blueprint') returning text;
+insert into photos(id,storage_path,original_name) values ('50000000-0000-0000-0000-000000000001','aaaaaaaa-0000-0000-0000-000000000001/p1.jpg','p1.jpg') returning original_name;
+insert into photo_people(photo_id,person_id) values ('50000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001');
+insert into stories(person_id,question_id,transcript) values ('20000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000001','어릴 적 이야기') returning transcript;
+insert into stories(person_id,photo_id,transcript) values ('20000000-0000-0000-0000-000000000001','50000000-0000-0000-0000-000000000001','이 사진은 1975년 부산');
+insert into storage.objects(bucket_id,name) values ('photos','aaaaaaaa-0000-0000-0000-000000000001/p1.jpg');
+select add_book_member('10000000-0000-0000-0000-000000000001','b@x.kr','editor','사위') is not null as invited;
+
+-- 원본 수정 불가
+update stories set transcript='x';
+select count(*)=0 as story_unchanged_ok from stories where transcript='x';
+
+-- B: 편집 멤버 → 보이고 추가 가능
+set request.jwt.claim.sub = 'bbbbbbbb-0000-0000-0000-000000000002';
+select (select count(*) from books) b, (select count(*) from people) p, (select count(*) from stories) s, (select count(*) from photos) ph, (select count(*) from storage.objects) obj, (select count(*) from member_names) names;
+insert into stories(person_id,photo_id,transcript) values ('20000000-0000-0000-0000-000000000001','50000000-0000-0000-0000-000000000001','B가 받아 적음');
+do $$ begin perform add_book_member('10000000-0000-0000-0000-000000000001','c@x.kr'); raise exception 'should fail'; exception when others then if sqlerrm='should fail' then raise; end if; raise notice 'B invite blocked: %', sqlerrm; end $$;
+
+-- C: 남 → 아무것도 안 보임, 추가 불가
+set request.jwt.claim.sub = 'cccccccc-0000-0000-0000-000000000003';
+select (select count(*) from books) b, (select count(*) from people) p, (select count(*) from stories) s, (select count(*) from photos) ph, (select count(*) from storage.objects) obj, (select count(*) from profiles) prof;
+do $$ begin insert into stories(person_id,transcript,recorded_by) values ('20000000-0000-0000-0000-000000000001','침입', auth.uid()); raise exception 'should fail'; exception when others then if sqlerrm='should fail' then raise; end if; raise notice 'C story blocked: %', sqlerrm; end $$;
+select 'ALL RLS TESTS PASSED' as result;

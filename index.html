@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>이야기책 - 구술 인터뷰</title>
+  <link rel="stylesheet" href="css/tailwind.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@500;700&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Noto Sans KR', sans-serif; background-color: #FBF8F1; color: #2C241E; word-break: keep-all; }
+    .serif { font-family: 'Noto Serif KR', serif; }
+    .font-scale-normal .q-text { font-size: 1.55rem; line-height: 1.65; }
+    .font-scale-large  .q-text { font-size: 1.95rem; line-height: 1.7; }
+    .font-scale-normal .a-text { font-size: 1.35rem; line-height: 1.7; }
+    .font-scale-large  .a-text { font-size: 1.7rem;  line-height: 1.75; }
+    .pulse-ring { animation: pulse-ring 1.6s cubic-bezier(0.24, 0, 0.38, 1) infinite; }
+    @keyframes pulse-ring {
+      0% { transform: scale(0.96); box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.65); }
+      70% { transform: scale(1); box-shadow: 0 0 0 22px rgba(220, 38, 38, 0); }
+      100% { transform: scale(0.96); box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }
+    }
+    .tab-on { background:#4A3525; color:#fff; border-color:#4A3525; }
+    .field { width:100%; padding:.8rem 1rem; border-radius:.75rem; background:#fff; border:2px solid #C8B69E; font-size:1.05rem; }
+    .field:focus { outline:none; border-color:#D97706; }
+    .btn { padding:.7rem 1.1rem; border-radius:.9rem; font-weight:700; box-shadow:0 1px 2px rgba(0,0,0,.08); transition:transform .1s; }
+    .btn:active { transform:scale(.97); }
+    .btn-main { background:#1E6B43; color:#fff; } .btn-main:hover { background:#175434; }
+    .btn-brown { background:#4A3525; color:#fff; } .btn-brown:hover { background:#36261A; }
+    .btn-soft { background:#EAE0D1; color:#4A3525; } .btn-soft:hover { background:#DFD2BE; }
+    .btn-amber { background:#FFF8EB; color:#92400E; border:2px solid #D97706; }
+    .card { background:#fff; border:2px solid #E2D5C3; border-radius:1.5rem; box-shadow:0 2px 6px rgba(0,0,0,.05); }
+  </style>
+</head>
+<body class="font-scale-large min-h-screen flex flex-col">
+
+  <header class="bg-[#F3ECE0] border-b-2 border-[#E2D5C3] px-4 py-3 sticky top-0 z-20 shadow-sm">
+    <div class="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2">
+      <button class="flex items-center gap-2" onclick="App.goHome()">
+        <span class="text-2xl">📖</span>
+        <h1 id="hdr-title" class="serif text-xl sm:text-2xl font-bold text-[#4A3525]">이야기책</h1>
+      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="demo-badge" class="hidden px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#92400E] text-xs font-bold border border-[#F59E0B]">체험 모드 · 이 기기에만 저장</span>
+        <button id="btn-font-toggle" onclick="App.toggleFont()" class="btn bg-white border-2 border-[#C8B69E] text-[#4A3525] text-sm">🔍 글자 보통으로</button>
+        <button id="btn-logout" onclick="App.logout()" class="hidden btn btn-soft text-sm">나가기</button>
+      </div>
+    </div>
+    <nav id="tabs" class="hidden max-w-3xl mx-auto mt-3 grid grid-cols-4 gap-2">
+      <button data-tab="interview" onclick="App.setTab('interview')" class="btn border-2 border-[#C8B69E] bg-white text-[#4A3525] text-base sm:text-lg">🎙️ 구술</button>
+      <button data-tab="photos"    onclick="App.setTab('photos')"    class="btn border-2 border-[#C8B69E] bg-white text-[#4A3525] text-base sm:text-lg">📷 사진</button>
+      <button data-tab="archive"   onclick="App.setTab('archive')"   class="btn border-2 border-[#C8B69E] bg-white text-[#4A3525] text-base sm:text-lg">📚 모음</button>
+      <button data-tab="settings"  onclick="App.setTab('settings')"  class="btn border-2 border-[#C8B69E] bg-white text-[#4A3525] text-base sm:text-lg">⚙️ 설정</button>
+    </nav>
+  </header>
+
+  <main id="view" class="flex-1 max-w-3xl w-full mx-auto px-4 py-6 flex flex-col gap-6"></main>
+
+  <div id="modal" class="hidden fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-3">
+    <div id="modal-box" class="bg-[#FBF8F1] rounded-3xl max-w-2xl w-full max-h-[92vh] flex flex-col border-2 border-[#C8B69E] shadow-2xl overflow-hidden"></div>
+  </div>
+
+  <div id="toast" class="hidden fixed bottom-8 left-1/2 -translate-x-1/2 bg-[#2C241E] text-white px-6 py-4 rounded-2xl text-xl font-bold shadow-2xl z-[60] text-center max-w-[90vw]"></div>
+
+  <script src="js/config.js"></script>
+  <script src="js/localdb.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

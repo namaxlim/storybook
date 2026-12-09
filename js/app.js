@@ -1,0 +1,852 @@
+// 이야기책 구술 웹 v1 — 데이타베이스_설계도(2026-12-09) 기준
+// 화면: 책 고르기 → [구술 | 사진 | 모음 | 설정]
+(function () {
+  "use strict";
+
+  // ---------------------------------------------------------------- 공통
+  const cfg = window.STORYBOOK_CONFIG || {};
+  const useSupabase = !!(cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase);
+  const db = useSupabase ? window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY) : window.createLocalDb();
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => ((Math.random() * 16) | 0).toString(16)));
+  const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString("ko-KR") : "");
+
+  const LABEL = {
+    purpose: { autobiography: "자서전", couple: "부부 이야기", photo: "사진 이야기", food: "음식 이야기", memorial: "추모집", other: "기타" },
+    bookStatus: { collecting: "모으는 중", editing: "다듬는 중", reviewing: "확인 중", confirmed: "확정", published: "출판됨" },
+    role: { owner: "주인", editor: "편집", viewer: "보기" },
+    personRole: { main: "주인공", co_main: "공동 주인공", appearing: "등장인물" },
+    source: { blueprint: "설계도", followup: "이어 묻기", photo: "사진 질문", family: "가족 추가" },
+    qStatus: { pending: "대기", asked: "여쭘", answered: "답변됨", skipped: "건너뜀" },
+  };
+
+  function toast(msg) {
+    const t = $("toast"); t.textContent = msg; t.classList.remove("hidden");
+    clearTimeout(window._toastTimer); window._toastTimer = setTimeout(() => t.classList.add("hidden"), 3200);
+  }
+  async function q(promise, failMsg) {
+    const { data, error } = await promise;
+    if (error) { console.error(error); toast((failMsg ? failMsg + ": " : "") + (error.message || "오류")); throw error; }
+    return data;
+  }
+  function openModal(html) { $("modal-box").innerHTML = html; $("modal").classList.remove("hidden"); }
+  function closeModal() { Rec.discard(); $("modal").classList.add("hidden"); $("modal-box").innerHTML = ""; }
+
+  const urlCache = {};
+  async function fileUrl(bucket, path) {
+    if (!path) return "";
+    const k = bucket + "/" + path;
+    if (urlCache[k]) return urlCache[k];
+    const { data } = await db.storage.from(bucket).createSignedUrl(path, 60 * 60 * 6);
+    return (urlCache[k] = data?.signedUrl || "");
+  }
+  // data-src 가 붙은 <img>/<audio> 를 나중에 채움 (비공개 버킷이라 서명 URL 필요)
+  async function hydrateMedia(root = document) {
+    for (const el of root.querySelectorAll("[data-bucket][data-path]")) {
+      if (el.dataset.done) continue; el.dataset.done = "1";
+      el.src = await fileUrl(el.dataset.bucket, el.dataset.path);
+    }
+  }
+
+  // ---------------------------------------------------------------- 상태
+  const S = {
+    user: null, book: null, books: [], tab: "interview",
+    people: [],      // 이 책의 어르신 [{...person, role, honorific}]
+    personId: null,  // 지금 말씀하시는 분
+    chapters: [], questions: [], qIndex: 0, largeFont: true,
+  };
+  const honor = (p) => (p ? p.honorific || p.default_honorific || p.name : "어르신");
+  const curPerson = () => S.people.find((p) => p.id === S.personId) || S.people[0] || null;
+  const fill = (text) => String(text).replaceAll("{호칭}", honor(curPerson()));
+
+  // ---------------------------------------------------------------- 녹음 (말 → 글 + 목소리 파일)
+  // 한 번에 하나의 입력칸만 녹음. 멈췄다 다시 누르면 같은 녹음 파일에 이어서 담김(pause/resume).
+  const Rec = {
+    recognition: null, active: false, targetId: null, btnId: null, finalText: "",
+    media: null, chunks: [], stream: null, seconds: 0, startedAt: 0,
+    init() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) return;
+      const r = (this.recognition = new SR());
+      r.lang = "ko-KR"; r.continuous = true; r.interimResults = true;
+      r.onresult = (e) => {
+        let interim = "";
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          if (e.results[i].isFinal) this.finalText += (this.finalText ? " " : "") + e.results[i][0].transcript.trim();
+          else interim += e.results[i][0].transcript;
+        }
+        const el = $(this.targetId); if (!el) return;
+        el.value = this.finalText + (interim ? " " + interim : ""); el.scrollTop = el.scrollHeight;
+      };
+      r.onerror = (e) => { if (e.error === "not-allowed") toast("마이크 사용 권한을 허용해 주세요."); if (e.error !== "no-speech") this.stop(); };
+      r.onend = () => { if (this.active) { try { r.start(); } catch { this.stop(); } } };
+    },
+    supported() { return !!this.recognition; },
+    async toggle(targetId, btnId) {
+      if (this.active && this.targetId === targetId) return this.stop();
+      if (this.active) this.stop();
+      if (this.targetId !== targetId) this.discard();
+      if (!this.recognition) { toast("말로 적기는 크롬(Chrome)이나 엣지(Edge)에서 됩니다. 글로 적어 주셔도 됩니다."); return; }
+      window.speechSynthesis?.cancel();
+      this.targetId = targetId; this.btnId = btnId;
+      this.finalText = ($(targetId)?.value || "").trim();
+      this.active = true; this.ui(true);
+      try { this.recognition.start(); } catch {}
+      if (localStorage.getItem("storybook_keep_voice") !== "0") await this.startAudio();
+    },
+    async startAudio() {
+      try {
+        if (this.media && this.media.state === "paused") { this.media.resume(); this.startedAt = Date.now(); return; }
+        if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return;
+        this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!this.active) { this.stream.getTracks().forEach((t) => t.stop()); return; }
+        this.chunks = []; this.seconds = 0;
+        this.media = new MediaRecorder(this.stream);
+        this.media.ondataavailable = (e) => e.data.size && this.chunks.push(e.data);
+        this.media.start(1000); this.startedAt = Date.now();
+      } catch (e) { console.warn("목소리 녹음 불가(글로만 적음):", e); }
+    },
+    stop() {
+      this.active = false;
+      try { this.recognition?.stop(); } catch {}
+      if (this.media && this.media.state === "recording") { this.media.pause(); this.seconds += (Date.now() - this.startedAt) / 1000; }
+      this.ui(false);
+    },
+    // 저장할 때: 녹음 파일을 마무리해서 돌려줌 (없으면 null)
+    async finish(targetId) {
+      if (this.active) this.stop();
+      if (!this.media || this.targetId !== targetId) { this.discard(); return null; }
+      const m = this.media;
+      const done = new Promise((res) => (m.onstop = res));
+      try { m.stop(); } catch {}
+      await done;
+      const blob = new Blob(this.chunks, { type: m.mimeType || "audio/webm" });
+      const out = blob.size > 0 ? { blob, seconds: Math.round(this.seconds), type: m.mimeType || "audio/webm" } : null;
+      this.cleanup(); return out;
+    },
+    discard() { if (this.active) this.stop(); try { this.media?.state !== "inactive" && this.media?.stop(); } catch {} this.cleanup(); this.targetId = null; },
+    cleanup() { this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null; this.media = null; this.chunks = []; this.seconds = 0; },
+    ui(on) {
+      const b = $(this.btnId); if (!b) return;
+      b.classList.toggle("bg-[#B91C1C]", !on); b.classList.toggle("bg-[#1D4ED8]", on); b.classList.toggle("pulse-ring", on);
+      b.querySelector("[data-icon]").textContent = on ? "⏹️" : "🎙️";
+      b.querySelector("[data-label]").textContent = on ? "말씀 다 했어요 (멈추기)" : "말씀 시작하기";
+      const st = document.querySelector(`[data-rec-status="${this.targetId}"]`); if (st) st.classList.toggle("hidden", !on);
+    },
+  };
+  async function uploadAudio(audio) {
+    if (!audio) return { audio_file_id: null, audio_seconds: null };
+    const ext = audio.type.includes("mp4") ? "m4a" : audio.type.includes("ogg") ? "ogg" : "webm";
+    const path = `${S.user.id}/${uuid()}.${ext}`;
+    const { error } = await db.storage.from("audio").upload(path, audio.blob, { contentType: audio.type });
+    if (error) { console.error(error); toast("목소리 파일은 올리지 못했습니다. 글은 저장합니다."); return { audio_file_id: null, audio_seconds: null }; }
+    return { audio_file_id: path, audio_seconds: audio.seconds };
+  }
+  function micBlock(targetId, placeholder, rows = 5) {
+    const btnId = "mic-" + targetId;
+    return `
+      <div class="flex items-center justify-between mb-2">
+        <span data-rec-status="${targetId}" class="hidden text-red-600 font-bold text-lg animate-pulse">● 지금 말씀을 듣고 있습니다...</span>
+      </div>
+      <textarea id="${targetId}" rows="${rows}" placeholder="${esc(placeholder)}"
+        class="a-text w-full p-5 rounded-2xl bg-[#FAF6F0] border-2 border-[#E2D5C3] focus:border-[#B45309] focus:bg-white focus:outline-none text-[#1F1916] resize-none"></textarea>
+      <button id="${btnId}" onclick="App.mic('${targetId}','${btnId}')"
+        class="mt-4 w-full py-6 px-6 rounded-2xl bg-[#B91C1C] text-white font-black text-2xl sm:text-3xl shadow-lg flex items-center justify-center gap-3 transition">
+        <span data-icon class="text-3xl sm:text-4xl">🎙️</span><span data-label>말씀 시작하기</span>
+      </button>
+      <p class="mt-2 text-base sm:text-lg text-[#6B5B4E] text-center">${Rec.supported() ? "버튼을 누르시고 말씀하신 뒤, 끝나면 한 번 더 눌러주세요." : "※ 말로 적기는 크롬·엣지 브라우저에서 됩니다. 글로 적어 주셔도 됩니다."}</p>`;
+  }
+
+  function speak(text) {
+    if (!("speechSynthesis" in window)) return toast("이 브라우저는 소리 내어 읽기를 지원하지 않습니다.");
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text); u.lang = "ko-KR"; u.rate = 0.88; speechSynthesis.speak(u);
+  }
+
+  // ---------------------------------------------------------------- 로그인
+  async function start() {
+    Rec.init();
+    if (!useSupabase) $("demo-badge").classList.remove("hidden");
+    const { data } = await db.auth.getSession();
+    if (data.session) return onLogin(data.session.user);
+    renderLogin();
+    db.auth.onAuthStateChange((_e, session) => { if (session && !S.user) onLogin(session.user); });
+  }
+  function renderLogin() {
+    $("tabs").classList.add("hidden");
+    $("view").innerHTML = `
+      <section class="card p-8 flex flex-col gap-4">
+        <h2 class="serif text-2xl font-bold text-[#4A3525]">가족 로그인</h2>
+        <p class="text-lg text-[#6B5B4E]">이메일을 넣으시면 로그인 링크를 보내 드립니다. 비밀번호는 필요 없습니다.</p>
+        <input id="login-email" type="email" class="field" placeholder="예: family@example.com">
+        <button class="btn btn-main text-xl py-4" onclick="App.sendLogin()">로그인 링크 받기</button>
+      </section>`;
+  }
+  async function sendLogin() {
+    const email = $("login-email").value.trim();
+    if (!email) return toast("이메일을 입력해 주세요.");
+    const { error } = await db.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split("#")[0] } });
+    if (error) return toast("보내지 못했습니다: " + error.message);
+    toast("메일함에서 로그인 링크를 눌러 주세요.");
+  }
+  async function onLogin(user) {
+    S.user = user;
+    if (useSupabase) $("btn-logout").classList.remove("hidden");
+    await loadBooks();
+    const last = localStorage.getItem("storybook_last_book");
+    const b = S.books.find((x) => x.id === last) || (S.books.length === 1 ? S.books[0] : null);
+    if (b) await openBook(b.id); else renderHome();
+  }
+  async function logout() { await db.auth.signOut(); location.reload(); }
+
+  // ---------------------------------------------------------------- 책 고르기 / 만들기
+  async function loadBooks() {
+    const mem = await q(db.from("book_members").select("*").eq("profile_id", S.user.id));
+    const ids = mem.map((m) => m.book_id);
+    S.books = ids.length ? await q(db.from("books").select("*").in("id", ids).order("created_at")) : [];
+    S.books.forEach((b) => (b.my_role = mem.find((m) => m.book_id === b.id)?.role));
+  }
+  function goHome() { if (!S.user) return; Rec.discard(); S.book = null; localStorage.removeItem("storybook_last_book"); $("hdr-title").textContent = "이야기책"; renderHome(); }
+  function renderHome() {
+    $("tabs").classList.add("hidden");
+    $("view").innerHTML = `
+      <h2 class="serif text-2xl font-bold text-[#4A3525]">우리 가족 이야기책</h2>
+      <div class="flex flex-col gap-3">
+        ${S.books.map((b) => `
+          <button onclick="App.openBook('${b.id}')" class="card p-5 text-left hover:border-[#B45309]">
+            <div class="text-sm font-bold text-[#8C6D53]">${esc(LABEL.purpose[b.purpose])} · ${esc(LABEL.bookStatus[b.status])} · 내 권한: ${esc(LABEL.role[b.my_role] || "")}</div>
+            <div class="serif text-2xl font-bold mt-1">${esc(b.title)}</div>
+            ${b.subtitle ? `<div class="text-[#6B5B4E]">${esc(b.subtitle)}</div>` : ""}
+          </button>`).join("") || `<p class="text-lg text-[#6B5B4E]">아직 책이 없습니다. 아래에서 첫 책을 만들어 주세요.${useSupabase ? " 가족이 초대해 줬다면 초대받은 책이 여기에 보입니다." : ""}</p>`}
+      </div>
+      <section class="card p-6 flex flex-col gap-3">
+        <h3 class="text-xl font-bold text-[#4A3525]">➕ 새 책 만들기</h3>
+        <label class="font-bold">책 제목 (가제)</label><input id="nb-title" class="field" placeholder="예: 아버님 자서전">
+        <label class="font-bold">어떤 책인가요?</label>
+        <select id="nb-purpose" class="field">${Object.entries(LABEL.purpose).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select>
+        <div class="grid sm:grid-cols-3 gap-3">
+          <div><label class="font-bold">어르신 성함</label><input id="nb-name" class="field" placeholder="예: 김철수"></div>
+          <div><label class="font-bold">부르는 호칭</label><input id="nb-honor" class="field" placeholder="예: 아버님"></div>
+          <div><label class="font-bold">태어난 해 (선택)</label><input id="nb-birth" type="number" class="field" placeholder="1944"></div>
+        </div>
+        <label class="flex items-center gap-2 text-base"><input id="nb-template" type="checkbox" checked class="w-5 h-5"> 기본 장 4개와 질문 예시를 넣어 주세요</label>
+        <button class="btn btn-main text-xl py-4" onclick="App.createBook()">책 만들기</button>
+      </section>`;
+  }
+
+  // 기본 장·질문 (설계도 AI 생성 전까지 쓰는 예시). {호칭} 은 화면에서 바뀜.
+  const TEMPLATE = [
+    ["고향과 어린 시절", ["{호칭}, 태어나고 자라신 고향은 어떤 곳이었나요? 집 모양이나 동네 풍경을 떠오르시는 대로 들려주세요.",
+      "어린 시절 부모님이나 할아버지·할머니께 들었던 말씀 중 지금도 마음에 남아 있는 것이 있으신가요?",
+      "대식구가 함께 살던 때의 명절이나 밥상머리 풍경 중 기억나는 장면이 있으신가요?"]],
+    ["학창 시절과 청춘의 꿈", ["학교 다니실 때 가장 기억에 남는 선생님이나 친구 이야기를 들려주세요.",
+      "젊은 시절 품으셨던 꿈은 무엇이었나요? 그 꿈을 위해 어떤 일을 하셨나요?"]],
+    ["가정을 이루고 살아온 세월", ["배우자분을 처음 만나셨던 날을 기억하시나요? 첫인상과 결혼식 날 풍경을 들려주세요.",
+      "자녀들을 키우시며 가장 보람찼던 순간은 언제였나요?",
+      "살면서 가장 힘드셨던 때는 언제였고, 어떻게 이겨 내셨나요?"]],
+    ["인생의 지혜와 남기고 싶은 말씀", ["살아오시면서 가장 잘했다고 생각하시는 일은 무엇인가요?",
+      "자녀와 손주들에게 꼭 전해 주고 싶은 말씀을 남겨 주세요."]],
+  ];
+  async function createBook() {
+    const title = $("nb-title").value.trim(), name = $("nb-name").value.trim();
+    if (!title || !name) return toast("책 제목과 어르신 성함을 넣어 주세요.");
+    const honorific = $("nb-honor").value.trim(), birth = parseInt($("nb-birth").value) || null;
+    const book = await q(db.from("books").insert({ title, purpose: $("nb-purpose").value, owner_id: S.user.id }).select().single(), "책 만들기 실패");
+    const person = await q(db.from("people").insert({ name, default_honorific: honorific, birth_year: birth, created_by: S.user.id }).select().single(), "어르신 등록 실패");
+    await q(db.from("book_people").insert({ book_id: book.id, person_id: person.id, role: "main" }));
+    if ($("nb-template").checked) {
+      for (let i = 0; i < TEMPLATE.length; i++) {
+        const ch = await q(db.from("chapters").insert({ book_id: book.id, title: TEMPLATE[i][0], sort_order: i + 1 }).select().single());
+        await q(db.from("questions").insert(TEMPLATE[i][1].map((text, j) => ({ book_id: book.id, chapter_id: ch.id, text, source: "blueprint", sort_order: j + 1 }))));
+      }
+    }
+    await loadBooks(); await openBook(book.id); toast("책을 만들었습니다!");
+  }
+
+  async function openBook(id) {
+    S.book = S.books.find((b) => b.id === id);
+    if (!S.book) return renderHome();
+    localStorage.setItem("storybook_last_book", id);
+    $("hdr-title").textContent = S.book.title;
+    await loadBookData();
+    S.qIndex = 0; setTab(S.tab || "interview");
+  }
+  async function loadBookData() {
+    const bp = await q(db.from("book_people").select("*").eq("book_id", S.book.id));
+    const people = bp.length ? await q(db.from("people").select("*").in("id", bp.map((x) => x.person_id))) : [];
+    S.people = bp.map((x) => ({ ...people.find((p) => p.id === x.person_id), role: x.role, honorific: x.honorific })).filter((p) => p.id);
+    if (!S.people.some((p) => p.id === S.personId)) S.personId = S.people[0]?.id || null;
+    S.chapters = await q(db.from("chapters").select("*").eq("book_id", S.book.id).order("sort_order"));
+    const qs = await q(db.from("questions").select("*").eq("book_id", S.book.id).order("sort_order").order("created_at"));
+    const chOrder = (cid) => { const i = S.chapters.findIndex((c) => c.id === cid); return i < 0 ? 999 : i; };
+    S.questions = qs.sort((a, b) => chOrder(a.chapter_id) - chOrder(b.chapter_id) || a.sort_order - b.sort_order);
+  }
+  const canEdit = () => ["owner", "editor"].includes(S.book?.my_role);
+
+  function setTab(tab) {
+    Rec.discard(); speechSynthesis?.cancel?.();
+    S.tab = tab;
+    $("tabs").classList.remove("hidden");
+    document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.classList.toggle("tab-on", b.dataset.tab === tab));
+    ({ interview: renderInterview, photos: renderPhotos, archive: renderArchive, settings: renderSettings })[tab]();
+  }
+  function personPicker(onchange = "App.pickPerson(this.value)") {
+    if (S.people.length < 2) return "";
+    return `<label class="flex items-center gap-2 text-lg font-bold text-[#4A3525]">말씀하시는 분
+      <select class="field !w-auto" onchange="${onchange}">${S.people.map((p) => `<option value="${p.id}" ${p.id === S.personId ? "selected" : ""}>${esc(p.name)} (${esc(honor(p))})</option>`).join("")}</select></label>`;
+  }
+  function pickPerson(id) { S.personId = id; setTab(S.tab); }
+
+  // ---------------------------------------------------------------- 🎙️ 구술
+  function visibleQuestions() {
+    // 지금 말씀하시는 분에게 맞는 질문 (특정인 지정 질문은 그분께만), 건너뛴 질문은 뒤로
+    const list = S.questions.filter((x) => !x.person_id || x.person_id === S.personId);
+    return [...list.filter((x) => x.status !== "skipped"), ...list.filter((x) => x.status === "skipped")];
+  }
+  async function renderInterview() {
+    const list = visibleQuestions();
+    const v = $("view");
+    if (!S.people.length) { v.innerHTML = `<p class="text-lg">이 책에 어르신이 등록되어 있지 않습니다. ⚙️ 설정에서 먼저 등록해 주세요.</p>`; return; }
+    if (!list.length) {
+      v.innerHTML = `${personPicker()}<section class="card p-8 text-center text-xl">아직 여쭐 질문이 없습니다.<br><br>
+        ${canEdit() ? `<button class="btn btn-amber text-lg" onclick="App.openAddQuestion()">➕ 가족 질문 추가</button>` : ""}</section>`;
+      return;
+    }
+    if (S.qIndex >= list.length) S.qIndex = list.length - 1;
+    const cq = list[S.qIndex];
+    const ch = S.chapters.find((c) => c.id === cq.chapter_id);
+    const prev = await q(db.from("stories").select("*").eq("question_id", cq.id).order("told_at"));
+    if (cq.status === "pending" && canEdit()) { db.from("questions").update({ status: "asked" }).eq("id", cq.id).then(() => {}); cq.status = "asked"; }
+    let photo = null;
+    if (cq.photo_id) photo = (await q(db.from("photos").select("*").eq("id", cq.photo_id)))[0];
+
+    v.innerHTML = `
+      ${personPicker()}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="px-3 py-2 rounded-xl bg-[#4A3525] text-white font-bold">${S.qIndex + 1} / ${list.length}</span>
+          <span class="px-4 py-2 rounded-xl bg-[#EFE4D4] text-[#5C4033] font-bold text-lg border border-[#D8C7B0]">${esc(ch ? `제${S.chapters.indexOf(ch) + 1}장. ${ch.title}` : "장 미정")}</span>
+        </div>
+        <button onclick="App.speakQ()" class="btn btn-amber text-lg">🔊 질문 다시 듣기</button>
+      </div>
+      <section class="card p-6 sm:p-8">
+        <div class="flex items-center justify-between mb-2 gap-2 flex-wrap">
+          <span class="font-bold text-[#8C6D53]">오늘 여쭙는 말씀</span>
+          <span class="flex gap-1.5">
+            ${cq.source !== "blueprint" ? `<span class="px-2.5 py-0.5 rounded-lg bg-[#FEF3C7] text-[#92400E] text-sm font-bold border border-[#F59E0B]">✨ ${esc(LABEL.source[cq.source])}</span>` : ""}
+            ${cq.status === "answered" ? `<span class="px-2.5 py-0.5 rounded-lg bg-green-50 text-green-800 text-sm font-bold border border-green-300">답변됨</span>` : ""}
+            ${cq.status === "skipped" ? `<span class="px-2.5 py-0.5 rounded-lg bg-gray-100 text-gray-700 text-sm font-bold border">건너뜀</span>` : ""}
+          </span>
+        </div>
+        ${photo ? `<img data-bucket="photos" data-path="${esc(photo.storage_path || photo.thumbnail_path)}" class="w-full max-h-[50vh] object-contain rounded-2xl bg-[#F3ECE0] mb-4" alt="">` : ""}
+        <p id="q-text" class="q-text serif font-bold text-[#1F1916] tracking-tight">${esc(fill(cq.text))}</p>
+      </section>
+      ${prev.length ? `<section class="card p-5 !border-[#C9DDCF]">
+        <div class="font-bold text-[#1E6B43] mb-2">📝 전에 하신 말씀 (${prev.length})</div>
+        ${prev.map((s) => `<p class="text-lg whitespace-pre-wrap bg-[#F4FAF6] p-3 rounded-xl mb-2">${esc(s.transcript)} <span class="text-sm text-[#6B5B4E]">· ${fmtDate(s.told_at)}</span></p>`).join("")}
+        <p class="text-sm text-[#6B5B4E]">더 하실 말씀이 있으면 아래에 이어서 남기시면 새 기록으로 더해집니다. (원본은 고치지 않습니다)</p>
+      </section>` : ""}
+      <section class="card p-6 sm:p-8 !border-[#D8C7B0]">
+        <div class="text-xl font-bold text-[#5C4033] mb-1">📝 ${esc(honor(curPerson()))}께서 말씀하신 내용</div>
+        ${micBlock("answer-input", "아래 빨간색 [말씀 시작하기] 버튼을 누르시고 편하게 옛날이야기를 들려주세요. 말씀하신 내용이 이곳에 큰 글씨로 적힙니다.")}
+        <details class="mt-3 text-base"><summary class="cursor-pointer text-[#6B5B4E]">시기·장소 적기 (선택)</summary>
+          <div class="grid sm:grid-cols-2 gap-3 mt-2"><input id="ans-period" class="field" placeholder="시기 (예: 1965년 봄, 스무 살 때)"><input id="ans-place" class="field" placeholder="장소 (예: 부산 영도)"></div>
+        </details>
+      </section>
+      <section class="grid grid-cols-1 sm:grid-cols-3 gap-3 pb-4">
+        <button onclick="App.prevQ()" class="btn btn-soft text-xl py-5">⬅️ 이전 질문</button>
+        <button onclick="App.skipQ()" class="btn btn-soft text-xl py-5">건너뛰기</button>
+        <button onclick="App.saveAnswer()" class="btn btn-main text-xl py-5">이야기 저장하고 다음 ➡️</button>
+      </section>
+      ${canEdit() ? `<div class="flex justify-center pb-6"><button onclick="App.openAddQuestion()" class="btn btn-amber">➕ 가족 질문 추가</button></div>` : ""}`;
+    hydrateMedia(v);
+  }
+  function speakQ() { const t = $("q-text"); if (t) speak(t.textContent); }
+  async function saveAnswer() {
+    const list = visibleQuestions(), cq = list[S.qIndex];
+    const text = $("answer-input").value.trim();
+    if (text) {
+      if (!canEdit()) return toast("'보기' 권한으로는 저장할 수 없습니다.");
+      const audio = await Rec.finish("answer-input");
+      const a = await uploadAudio(audio);
+      await q(db.from("stories").insert({
+        person_id: S.personId, question_id: cq.id, photo_id: cq.photo_id || null, transcript: text,
+        period_text: $("ans-period").value.trim() || null, place_text: $("ans-place").value.trim() || null,
+        told_at: new Date().toISOString(), recorded_by: S.user.id, ...a,
+      }), "저장 실패");
+      await q(db.from("questions").update({ status: "answered" }).eq("id", cq.id));
+      cq.status = "answered";
+      toast(`${honor(curPerson())}의 소중한 이야기가 저장되었습니다!`);
+    } else Rec.discard();
+    if (S.qIndex < list.length - 1) S.qIndex++; else if (text) toast("준비된 질문을 모두 마쳤습니다. 📚 모음에서 확인해 주세요!");
+    renderInterview();
+  }
+  async function skipQ() {
+    const list = visibleQuestions(), cq = list[S.qIndex];
+    Rec.discard();
+    let moved = false;
+    if (canEdit() && !["answered", "skipped"].includes(cq.status)) { await q(db.from("questions").update({ status: "skipped" }).eq("id", cq.id)); cq.status = "skipped"; moved = true; }
+    // 건너뛴 질문은 맨 뒤로 가므로 같은 자리에 다음 질문이 옴
+    S.qIndex = Math.min(moved ? S.qIndex : S.qIndex + 1, visibleQuestions().length - 1);
+    renderInterview();
+  }
+  function prevQ() { Rec.discard(); if (S.qIndex > 0) { S.qIndex--; renderInterview(); } else toast("첫 번째 질문입니다."); }
+
+  function chapterOptions(selected) {
+    return `<option value="">장 미정</option>` + S.chapters.map((c, i) => `<option value="${c.id}" ${c.id === selected ? "selected" : ""}>제${i + 1}장. ${esc(c.title)}</option>`).join("");
+  }
+  function modalHead(title, sub = "") {
+    return `<div class="p-5 bg-[#F3ECE0] border-b border-[#E2D5C3] flex items-start justify-between gap-2">
+      <div><h2 class="serif text-2xl font-bold text-[#4A3525]">${title}</h2>${sub ? `<p class="text-[#6B5B4E] mt-1">${sub}</p>` : ""}</div>
+      <button onclick="App.closeModal()" class="text-3xl font-bold text-[#6B5B4E] hover:text-black px-2">✕</button></div>`;
+  }
+  // opts: {fromStoryId, photoId, chapterId, presetText}
+  function openAddQuestion(opts = {}) {
+    Rec.discard();
+    const family = S.questions.filter((x) => x.source !== "blueprint");
+    openModal(`${modalHead(opts.fromStoryId ? "↪️ 이어서 여쭙기" : opts.photoId ? "📷 이 사진으로 질문 만들기" : "➕ 가족의 추가 질문 넣기", `${esc(honor(curPerson()))}께 여쭙고 싶은 질문을 등록해 두세요.`)}
+      <div class="p-5 overflow-y-auto space-y-4">
+        <div><label class="block font-bold mb-1">어느 장에 넣을까요?</label><select id="nq-chapter" class="field">${chapterOptions(opts.chapterId)}</select></div>
+        ${S.people.length > 1 ? `<div><label class="block font-bold mb-1">누구께 여쭐까요?</label><select id="nq-person" class="field"><option value="">모두</option>${S.people.map((p) => `<option value="${p.id}" ${p.id === S.personId ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>` : ""}
+        <div><label class="block font-bold mb-1">여쭙고 싶은 질문</label>
+          <textarea id="nq-text" rows="3" class="field text-lg" placeholder="예: {호칭}, 젊은 시절 가장 좋아하셨던 노래는 무엇이었나요?">${esc(opts.presetText || "")}</textarea>
+          <p class="text-sm text-[#6B5B4E] mt-1">{호칭} 이라고 쓰면 화면에서 "${esc(honor(curPerson()))}"로 바뀝니다.</p></div>
+        <button onclick='App.addQuestion(${JSON.stringify({ fromStoryId: opts.fromStoryId || null, photoId: opts.photoId || null })})' class="btn w-full py-4 bg-[#D97706] hover:bg-[#B45309] text-white text-xl">이 질문 등록하기</button>
+        ${!opts.fromStoryId && !opts.photoId ? `<div class="pt-3 border-t border-[#E2D5C3]"><h3 class="font-bold text-[#5C4033] mb-2">📌 가족이 넣은 질문 (${family.length})</h3>
+          <div class="space-y-2">${family.map((x) => `<div class="bg-white p-3 rounded-xl border border-[#D8C7B0] flex items-start justify-between gap-2">
+            <div class="flex-1 cursor-pointer" onclick="App.jumpToQ('${x.id}')"><div class="text-xs font-bold text-[#8C6D53]">${esc(LABEL.source[x.source])} · ${esc(LABEL.qStatus[x.status])}</div><div class="text-sm">${esc(fill(x.text))}</div></div>
+            ${x.status === "pending" ? `<button onclick="App.deleteQuestion('${x.id}')" class="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 text-xs font-bold border border-red-200">삭제</button>` : ""}
+          </div>`).join("") || `<p class="text-sm text-[#6B5B4E]">아직 없습니다.</p>`}</div></div>` : ""}
+      </div>`);
+  }
+  async function addQuestion(opts) {
+    const text = $("nq-text").value.trim();
+    if (!text) return toast("질문 내용을 입력해 주세요.");
+    const chapter_id = $("nq-chapter").value || null;
+    const maxOrder = Math.max(0, ...S.questions.filter((x) => x.chapter_id === chapter_id).map((x) => x.sort_order));
+    const row = await q(db.from("questions").insert({
+      book_id: S.book.id, chapter_id, person_id: $("nq-person")?.value || null, text,
+      source: opts.fromStoryId ? "followup" : opts.photoId ? "photo" : "family",
+      from_story_id: opts.fromStoryId, photo_id: opts.photoId, sort_order: maxOrder + 1,
+    }).select().single(), "질문 등록 실패");
+    closeModal(); await loadBookData();
+    toast("질문이 등록되었습니다!");
+    jumpToQ(row.id);
+  }
+  async function deleteQuestion(id) {
+    await q(db.from("questions").delete().eq("id", id)); await loadBookData(); openAddQuestion(); toast("질문을 지웠습니다.");
+  }
+  function jumpToQ(id) {
+    const qq = S.questions.find((x) => x.id === id);
+    if (qq?.person_id) S.personId = qq.person_id;
+    closeModal(); S.tab = "interview";
+    S.qIndex = Math.max(0, visibleQuestions().findIndex((x) => x.id === id));
+    setTab("interview");
+  }
+
+  // ---------------------------------------------------------------- 📷 사진
+  async function bookPhotos() {
+    // 이 책 어르신이 나오는 사진 + 내가 올렸지만 아직 아무도 표시 안 한 사진
+    const ids = S.people.map((p) => p.id);
+    const links = ids.length ? await q(db.from("photo_people").select("*").in("person_id", ids)) : [];
+    const mine = await q(db.from("photos").select("*").eq("uploaded_by", S.user.id));
+    const photoIds = [...new Set(links.map((l) => l.photo_id))];
+    const linked = photoIds.length ? await q(db.from("photos").select("*").in("id", photoIds)) : [];
+    const allLinks = [...linked, ...mine].length ? await q(db.from("photo_people").select("*").in("photo_id", [...new Set([...linked, ...mine].map((p) => p.id))])) : [];
+    const untagged = mine.filter((p) => !allLinks.some((l) => l.photo_id === p.id));
+    const map = new Map(); [...linked, ...untagged].forEach((p) => map.set(p.id, p));
+    const photos = [...map.values()].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    return { photos, links: allLinks };
+  }
+  async function renderPhotos() {
+    const v = $("view");
+    v.innerHTML = `<p class="text-lg text-[#6B5B4E]">사진을 불러오는 중...</p>`;
+    const { photos, links } = await bookPhotos();
+    const ids = photos.map((p) => p.id);
+    const stories = ids.length ? await q(db.from("stories").select("*").in("photo_id", ids)) : [];
+    v.innerHTML = `
+      ${personPicker()}
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="serif text-2xl font-bold text-[#4A3525]">📷 사진 이야기 <span class="text-lg text-[#8C6D53]">(${photos.length}장)</span></h2>
+        ${canEdit() ? `<label class="btn btn-main text-lg cursor-pointer">＋ 사진 올리기<input id="photo-input" type="file" accept="image/*" multiple class="hidden" onchange="App.uploadPhotos(this.files)"></label>` : ""}
+      </div>
+      <p class="text-[#6B5B4E]">사진을 누르면 크게 보이고, ${esc(honor(curPerson()))}께서 그 사진에 대해 하신 말씀을 남길 수 있습니다.</p>
+      <div id="upload-progress" class="hidden card p-4 text-lg font-bold text-[#4A3525]"></div>
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        ${photos.map((p) => {
+          const n = stories.filter((s) => s.photo_id === p.id).length;
+          const who = links.filter((l) => l.photo_id === p.id).map((l) => S.people.find((x) => x.id === l.person_id)?.name).filter(Boolean);
+          return `<button onclick="App.openPhoto('${p.id}')" class="card overflow-hidden text-left hover:border-[#B45309] !rounded-2xl">
+            <img data-bucket="photos" data-path="${esc(p.thumbnail_path || p.storage_path)}" class="w-full aspect-square object-cover bg-[#F3ECE0]" alt="">
+            <div class="p-2.5 text-sm">
+              <div class="font-bold truncate">${esc([p.period_text, p.place_text].filter(Boolean).join(" · ") || "시기·장소 미정")}</div>
+              <div class="text-[#6B5B4E] truncate">${who.length ? esc(who.join(", ")) : "사진 속 인물 미표시"}</div>
+              <div class="mt-1 ${n ? "text-[#1E6B43]" : "text-[#B45309]"} font-bold">💬 말씀 ${n}개</div>
+            </div></button>`;
+        }).join("") || `<p class="col-span-full text-lg text-[#6B5B4E] py-10 text-center">아직 사진이 없습니다. 옛날 사진을 휴대폰으로 찍어 올려 주세요.</p>`}
+      </div>`;
+    hydrateMedia(v);
+  }
+
+  async function readImage(file) {
+    let bmp;
+    try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+    catch {
+      bmp = await new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = rej; img.src = URL.createObjectURL(file); });
+    }
+    const w = bmp.width || bmp.naturalWidth, h = bmp.height || bmp.naturalHeight;
+    const scale = Math.min(1, 480 / Math.max(w, h));
+    const c = document.createElement("canvas"); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const thumb = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.82));
+    return { w, h, thumb };
+  }
+  async function uploadPhotos(files) {
+    if (!files?.length) return;
+    const box = $("upload-progress"); box.classList.remove("hidden");
+    let ok = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      box.textContent = `사진 올리는 중... (${i + 1} / ${files.length}) ${f.name}`;
+      try {
+        const { w, h, thumb } = await readImage(f);
+        const id = uuid(), ext = (f.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+        const orig = `${S.user.id}/${id}/original.${ext}`, tpath = `${S.user.id}/${id}/thumb.jpg`;
+        let r = await db.storage.from("photos").upload(orig, f, { contentType: f.type || "image/jpeg" }); if (r.error) throw r.error;
+        r = await db.storage.from("photos").upload(tpath, thumb, { contentType: "image/jpeg" }); if (r.error) throw r.error;
+        await q(db.from("photos").insert({ id, storage_path: orig, thumbnail_path: tpath, original_name: f.name, width: w, height: h, uploaded_by: S.user.id }));
+        if (S.personId) await q(db.from("photo_people").insert({ photo_id: id, person_id: S.personId }));
+        ok++;
+      } catch (e) { console.error(e); toast(`${f.name}: 올리지 못했습니다 (${e.message || "이미지를 읽을 수 없음"})`); }
+    }
+    box.classList.add("hidden");
+    if (ok) toast(`사진 ${ok}장을 올렸습니다.`);
+    renderPhotos();
+  }
+
+  async function openPhoto(id) {
+    Rec.discard();
+    const p = (await q(db.from("photos").select("*").eq("id", id)))[0];
+    if (!p) return toast("사진을 찾지 못했습니다.");
+    const links = await q(db.from("photo_people").select("*").eq("photo_id", id));
+    const stories = await q(db.from("stories").select("*").eq("photo_id", id).order("told_at"));
+    const recorders = await nameMap(stories.map((s) => s.recorded_by));
+    const tellers = await peopleMap(stories.map((s) => s.person_id));
+    const longSide = Math.max(p.width || 0, p.height || 0);
+    // 300dpi 기준: 반면(약 12cm) 이상 인쇄하려면 긴 변 1400px 이상 권장
+    const resNote = !longSide ? "" : longSide >= 2400 ? "✅ 전면 인쇄도 충분한 크기" : longSide >= 1400 ? "🟡 반면·본문 속 인쇄에 적당" : "⚠️ 작은 사진 — 본문 속 작게만 권장";
+    const ed = canEdit() ? "" : "disabled";
+    openModal(`${modalHead("📷 사진 이야기", esc(p.original_name))}
+      <div class="p-5 overflow-y-auto space-y-5">
+        <img data-bucket="photos" data-path="${esc(p.storage_path || p.thumbnail_path)}" class="w-full max-h-[55vh] object-contain rounded-2xl bg-[#F3ECE0]" alt="">
+        <div class="text-sm text-[#6B5B4E]">${p.width ? `${p.width}×${p.height}px · ` : ""}${resNote}</div>
+
+        <section class="card p-5 space-y-4 !border-[#C9DDCF]">
+          <div class="text-xl font-bold text-[#1E6B43]">💬 이 사진에 대한 말씀 (${stories.length})</div>
+          ${stories.map((s) => `<div class="bg-[#F4FAF6] p-4 rounded-xl">
+              <p class="a-text whitespace-pre-wrap">${esc(s.transcript)}</p>
+              ${s.audio_file_id ? `<audio controls preload="none" data-bucket="audio" data-path="${esc(s.audio_file_id)}" class="w-full mt-2"></audio>` : ""}
+              <div class="text-sm text-[#6B5B4E] mt-1">${esc(tellers[s.person_id] || "")} 말씀 · ${fmtDate(s.told_at)} · 받아 적은 분 ${esc(recorders[s.recorded_by] || "")}
+                ${canEdit() ? ` · <button class="underline" onclick="App.followUp('${s.id}')">↪️ 이어서 여쭙기</button>` : ""}</div>
+            </div>`).join("") || `<p class="text-lg text-[#6B5B4E]">아직 말씀이 없습니다. 사진을 보여 드리며 "이 사진은 언제, 어디서 찍으신 거예요?" 하고 여쭤 보세요.</p>`}
+          ${canEdit() ? `<div class="pt-2 border-t border-[#C9DDCF]">
+              ${personPicker("App.pickPersonSilently(this.value)")}
+              <div class="text-lg font-bold text-[#5C4033] my-2">＋ 새 말씀 남기기</div>
+              ${micBlock("photo-comment", "이 사진을 보시며 떠오르는 이야기를 말씀해 주세요.", 4)}
+              <button onclick="App.savePhotoComment('${p.id}')" class="btn btn-main w-full text-xl py-4 mt-3">이 말씀 저장하기</button>
+            </div>` : ""}
+        </section>
+
+        <section class="card p-5 space-y-3">
+          <div class="text-xl font-bold text-[#4A3525]">🗂️ 사진 정보</div>
+          <div class="grid sm:grid-cols-2 gap-3">
+            <div><label class="font-bold">시기</label><input id="ph-period" ${ed} class="field" value="${esc(p.period_text)}" placeholder="예: 1975년 가을"></div>
+            <div><label class="font-bold">장소</label><input id="ph-place" ${ed} class="field" value="${esc(p.place_text)}" placeholder="예: 부산 해운대"></div>
+          </div>
+          <div><label class="font-bold">사진 속 어르신</label>
+            ${S.people.map((x) => { const l = links.find((k) => k.person_id === x.id); return `<div class="flex items-center gap-2 mt-2 flex-wrap">
+              <label class="flex items-center gap-2 text-lg min-w-[8rem]"><input type="checkbox" ${ed} class="w-5 h-5" data-tag-person="${x.id}" ${l ? "checked" : ""}> ${esc(x.name)}</label>
+              <input class="field flex-1 !py-2" ${ed} data-tag-pos="${x.id}" value="${esc(l?.position_note)}" placeholder="사진 속 위치 (예: 뒷줄 왼쪽 두 번째)"></div>`; }).join("")}
+          </div>
+          <div><label class="font-bold">함께 있는 다른 분</label><input id="ph-others" ${ed} class="field" value="${esc(p.others_text)}" placeholder="예: 큰아들, 이웃 박씨 아저씨"></div>
+          ${canEdit() ? `<div class="flex flex-wrap gap-2">
+            <button onclick="App.savePhotoInfo('${p.id}')" class="btn btn-brown">사진 정보 저장</button>
+            <button onclick="App.openAddQuestion({photoId:'${p.id}', presetText:'{호칭}, 이 사진은 언제 어디서 찍으신 건가요? 함께 계신 분들은 누구신가요?'})" class="btn btn-amber">📷 이 사진으로 질문 만들기</button>
+            ${!stories.length && p.uploaded_by === S.user.id ? `<button onclick="App.deletePhoto('${p.id}')" class="btn bg-red-50 text-red-700 border border-red-200">사진 지우기</button>` : ""}
+          </div>` : ""}
+        </section>
+      </div>`);
+    hydrateMedia($("modal-box"));
+  }
+  function pickPersonSilently(id) { S.personId = id; }
+  async function savePhotoComment(photoId) {
+    const text = $("photo-comment").value.trim();
+    if (!text) return toast("말씀 내용을 적거나 [말씀 시작하기]를 눌러 주세요.");
+    const audio = await Rec.finish("photo-comment");
+    const a = await uploadAudio(audio);
+    await q(db.from("stories").insert({ person_id: S.personId, photo_id: photoId, transcript: text, told_at: new Date().toISOString(), recorded_by: S.user.id, ...a }), "저장 실패");
+    toast("사진 이야기가 저장되었습니다!");
+    openPhoto(photoId); if (S.tab === "photos") renderPhotos();
+  }
+  async function savePhotoInfo(photoId) {
+    await q(db.from("photos").update({
+      period_text: $("ph-period").value.trim() || null, place_text: $("ph-place").value.trim() || null, others_text: $("ph-others").value.trim() || null,
+    }).eq("id", photoId), "저장 실패");
+    const links = await q(db.from("photo_people").select("*").eq("photo_id", photoId));
+    for (const x of S.people) {
+      const on = document.querySelector(`[data-tag-person="${x.id}"]`).checked;
+      const pos = document.querySelector(`[data-tag-pos="${x.id}"]`).value.trim() || null;
+      const had = links.find((l) => l.person_id === x.id);
+      if (on && !had) await q(db.from("photo_people").insert({ photo_id: photoId, person_id: x.id, position_note: pos }));
+      else if (on && had && had.position_note !== pos) await q(db.from("photo_people").update({ position_note: pos }).eq("photo_id", photoId).eq("person_id", x.id));
+      else if (!on && had) await q(db.from("photo_people").delete().eq("photo_id", photoId).eq("person_id", x.id));
+    }
+    toast("사진 정보를 저장했습니다.");
+    if (S.tab === "photos") renderPhotos();
+  }
+  async function deletePhoto(photoId) {
+    if (!confirm("이 사진을 지울까요?")) return;
+    await q(db.from("photos").delete().eq("id", photoId)); closeModal(); renderPhotos(); toast("사진을 지웠습니다.");
+  }
+
+  // ---------------------------------------------------------------- 📚 모음
+  async function nameMap(ids) {
+    ids = [...new Set(ids.filter(Boolean))]; if (!ids.length) return {};
+    const rows = await q(db.from("member_names").select("*").in("id", ids));
+    return Object.fromEntries(rows.map((r) => [r.id, r.display_name]));
+  }
+  async function peopleMap(ids) {
+    const m = Object.fromEntries(S.people.map((p) => [p.id, p.name]));
+    const missing = [...new Set(ids.filter((i) => i && !m[i]))];
+    if (missing.length) (await q(db.from("people").select("*").in("id", missing))).forEach((p) => (m[p.id] = p.name));
+    return m;
+  }
+  async function bookStories() {
+    const ids = S.people.map((p) => p.id);
+    return ids.length ? await q(db.from("stories").select("*").in("person_id", ids).order("told_at")) : [];
+  }
+  function groupStories(stories) {
+    const qMap = Object.fromEntries(S.questions.map((x) => [x.id, x]));
+    const groups = S.chapters.map((c, i) => ({ title: `제${i + 1}장. ${c.title}`, chapter: c, items: [] }));
+    const photoG = { title: "📷 사진 이야기", items: [] }, etc = { title: "그 밖의 이야기", items: [] };
+    for (const s of stories) {
+      const qq = qMap[s.question_id];
+      const g = qq?.chapter_id ? groups.find((x) => x.chapter.id === qq.chapter_id) : null;
+      (g || (s.photo_id ? photoG : etc)).items.push({ s, q: qq });
+    }
+    return [...groups, photoG, etc].filter((g) => g.items.length || g.chapter);
+  }
+  async function renderArchive() {
+    const v = $("view");
+    const stories = await bookStories();
+    const tellers = await peopleMap(stories.map((s) => s.person_id));
+    const groups = groupStories(stories);
+    v.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="serif text-2xl font-bold text-[#4A3525]">📚 모인 이야기 <span class="text-lg text-[#8C6D53]">(${stories.length}개)</span></h2>
+        <div class="flex gap-2 flex-wrap"><button onclick="App.copyAll()" class="btn bg-[#B45309] text-white">📋 전체 복사</button><button onclick="App.downloadTxt()" class="btn btn-brown">💾 .txt 저장</button></div>
+      </div>
+      ${groups.map((g) => {
+        const min = g.chapter?.min_stories;
+        return `<section class="space-y-3">
+          <div class="flex items-center justify-between gap-2 border-b-2 border-[#E2D5C3] pb-1">
+            <h3 class="serif text-xl font-bold text-[#5C4033]">${esc(g.title)}</h3>
+            ${min ? `<span class="text-sm font-bold ${g.items.length >= min ? "text-[#1E6B43]" : "text-[#B45309]"}">${g.items.length} / ${min} ${g.items.length >= min ? "· 준비 가능" : ""}</span>` : ""}
+          </div>
+          ${g.items.map(({ s, q: qq }) => `<div class="card p-5 !rounded-2xl">
+            <div class="text-sm font-bold text-[#8C6D53] flex justify-between gap-2 flex-wrap"><span>${esc(tellers[s.person_id])} 말씀</span><span>${fmtDate(s.told_at)}${s.audio_seconds ? ` · 🔊 ${s.audio_seconds}초` : ""}</span></div>
+            ${qq ? `<p class="font-bold text-[#4A3525] mt-1">Q. ${esc(fill(qq.text))}</p>` : ""}
+            ${s.photo_id ? `<button onclick="App.openPhoto('${s.photo_id}')" class="mt-2"><img data-bucket="photos" data-path="" data-photo="${s.photo_id}" class="h-24 rounded-lg bg-[#F3ECE0]" alt="사진"></button>` : ""}
+            <p class="mt-2 whitespace-pre-wrap leading-relaxed bg-[#FAF6F0] p-3.5 rounded-xl text-lg">${esc(s.transcript)}</p>
+            ${[s.period_text, s.place_text].some(Boolean) ? `<div class="text-sm text-[#6B5B4E] mt-1">🕰️ ${esc([s.period_text, s.place_text].filter(Boolean).join(" · "))}</div>` : ""}
+            ${s.audio_file_id ? `<audio controls preload="none" data-bucket="audio" data-path="${esc(s.audio_file_id)}" class="w-full mt-2"></audio>` : ""}
+            ${canEdit() ? `<button onclick="App.followUp('${s.id}')" class="mt-2 text-[#92400E] font-bold underline">↪️ 이어서 여쭙기</button>` : ""}
+          </div>`).join("") || `<p class="text-[#6B5B4E]">아직 없습니다.</p>`}
+        </section>`;
+      }).join("")}`;
+    // 사진 썸네일 경로 채우기
+    const pids = [...new Set(stories.map((s) => s.photo_id).filter(Boolean))];
+    if (pids.length) {
+      const ph = await q(db.from("photos").select("*").in("id", pids));
+      v.querySelectorAll("[data-photo]").forEach((el) => { const p = ph.find((x) => x.id === el.dataset.photo); el.dataset.path = p ? p.thumbnail_path || p.storage_path : ""; });
+    }
+    hydrateMedia(v);
+  }
+  function followUp(storyId) {
+    // 이어 묻기: 그 이야기의 질문과 같은 장에 넣음
+    bookStories().then((all) => {
+      const s = all.find((x) => x.id === storyId);
+      const qq = S.questions.find((x) => x.id === s?.question_id);
+      openAddQuestion({ fromStoryId: storyId, chapterId: qq?.chapter_id, photoId: s?.photo_id || null });
+    });
+  }
+  async function exportText() {
+    const stories = await bookStories();
+    if (!stories.length) return "";
+    const tellers = await peopleMap(stories.map((s) => s.person_id));
+    let t = `[${S.book.title} - 구술 기록 ${new Date().toISOString().slice(0, 10)}]\n\n`;
+    for (const g of groupStories(stories)) {
+      if (!g.items.length) continue;
+      t += `========================================\n${g.title}\n========================================\n`;
+      g.items.forEach(({ s, q: qq }, i) => {
+        t += `----------------------------------------\n[${tellers[s.person_id]}] (${fmtDate(s.told_at)})${s.period_text || s.place_text ? ` 〈${[s.period_text, s.place_text].filter(Boolean).join(", ")}〉` : ""}\n`;
+        if (qq) t += `질문 ${i + 1}: ${fill(qq.text)}\n`;
+        if (s.photo_id) t += `(사진에 대한 말씀)\n`;
+        t += `\n말씀:\n${s.transcript}\n\n`;
+      });
+    }
+    return t;
+  }
+  async function copyAll() { const t = await exportText(); if (!t) return toast("복사할 이야기가 없습니다."); await navigator.clipboard.writeText(t); toast("전체 이야기를 복사했습니다."); }
+  async function downloadTxt() {
+    const t = await exportText(); if (!t) return toast("저장할 이야기가 없습니다.");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], { type: "text/plain;charset=utf-8" }));
+    a.download = `${S.book.title}_구술기록_${new Date().toISOString().slice(0, 10)}.txt`; a.click(); URL.revokeObjectURL(a.href);
+  }
+
+  // ---------------------------------------------------------------- ⚙️ 설정
+  async function renderSettings() {
+    const b = S.book, ed = canEdit() ? "" : "disabled", owner = b.my_role === "owner";
+    const members = await q(db.from("book_members").select("*").eq("book_id", b.id));
+    const names = await nameMap(members.map((m) => m.profile_id));
+    const stories = await bookStories();
+    const perCh = (cid) => stories.filter((s) => S.questions.find((x) => x.id === s.question_id)?.chapter_id === cid).length;
+    $("view").innerHTML = `
+      <section class="card p-6 space-y-3">
+        <h3 class="text-xl font-bold text-[#4A3525]">📘 책 정보</h3>
+        <div class="grid sm:grid-cols-2 gap-3">
+          <div><label class="font-bold">제목</label><input id="bk-title" ${ed} class="field" value="${esc(b.title)}"></div>
+          <div><label class="font-bold">부제</label><input id="bk-sub" ${ed} class="field" value="${esc(b.subtitle)}"></div>
+          <div><label class="font-bold">종류</label><select id="bk-purpose" ${ed} class="field">${Object.entries(LABEL.purpose).map(([k, v]) => `<option value="${k}" ${k === b.purpose ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+          <div><label class="font-bold">진행 상태</label><select id="bk-status" ${ed} class="field">${Object.entries(LABEL.bookStatus).filter(([k]) => k !== "published").map(([k, v]) => `<option value="${k}" ${k === b.status ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+          <div><label class="font-bold">목표일 (선택)</label><input id="bk-date" type="date" ${ed} class="field" value="${esc(b.target_date)}"></div>
+          <div><label class="font-bold">목표일 이유</label><input id="bk-reason" ${ed} class="field" value="${esc(b.target_reason)}" placeholder="예: 팔순 잔치"></div>
+        </div>
+        ${canEdit() ? `<button class="btn btn-brown" onclick="App.saveBook()">책 정보 저장</button>` : ""}
+      </section>
+
+      <section class="card p-6 space-y-3">
+        <h3 class="text-xl font-bold text-[#4A3525]">📑 장 구성</h3>
+        ${S.chapters.map((c, i) => `<div class="flex flex-wrap items-center gap-2 bg-[#FAF6F0] p-3 rounded-xl">
+          <span class="font-bold w-14">제${i + 1}장</span>
+          <input ${ed} class="field flex-1 min-w-[10rem] !py-2" value="${esc(c.title)}" data-ch-title="${c.id}">
+          <label class="text-sm">최소 이야기 <input ${ed} type="number" min="1" class="field !w-20 !py-2" value="${c.min_stories}" data-ch-min="${c.id}"></label>
+          <span class="text-sm font-bold ${perCh(c.id) >= c.min_stories ? "text-[#1E6B43]" : "text-[#B45309]"}">${perCh(c.id)}개 모임</span>
+          ${canEdit() ? `<button class="btn btn-soft !py-1" onclick="App.moveChapter('${c.id}',-1)">▲</button><button class="btn btn-soft !py-1" onclick="App.moveChapter('${c.id}',1)">▼</button>` : ""}
+        </div>`).join("")}
+        ${canEdit() ? `<div class="flex gap-2 flex-wrap"><input id="new-ch" class="field flex-1" placeholder="새 장 제목"><button class="btn btn-amber" onclick="App.addChapter()">＋ 장 추가</button><button class="btn btn-brown" onclick="App.saveChapters()">장 저장</button></div>` : ""}
+      </section>
+
+      <section class="card p-6 space-y-3">
+        <h3 class="text-xl font-bold text-[#4A3525]">👴 이 책의 어르신</h3>
+        ${S.people.map((p) => `<div class="bg-[#FAF6F0] p-3 rounded-xl text-lg"><b>${esc(p.name)}</b> · ${esc(LABEL.personRole[p.role])} · 이 책에서 호칭 "${esc(honor(p))}"${p.birth_year ? ` · ${p.birth_year}년생` : ""}${p.hometown ? ` · 고향 ${esc(p.hometown)}` : ""}</div>`).join("")}
+        ${canEdit() ? `<details><summary class="cursor-pointer font-bold text-[#92400E]">＋ 어르신 더 등록하기 (부부 이야기 등)</summary>
+          <div class="grid sm:grid-cols-2 gap-3 mt-3">
+            <input id="np-name" class="field" placeholder="성함"><input id="np-honor" class="field" placeholder="호칭 (예: 어머님)">
+            <input id="np-birth" type="number" class="field" placeholder="태어난 해 (선택)"><input id="np-home" class="field" placeholder="고향 (선택)">
+            <select id="np-role" class="field">${Object.entries(LABEL.personRole).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select>
+            <button class="btn btn-main" onclick="App.addPerson()">등록</button>
+          </div></details>` : ""}
+      </section>
+
+      <section class="card p-6 space-y-3">
+        <h3 class="text-xl font-bold text-[#4A3525]">👨‍👩‍👧 함께 만드는 가족</h3>
+        ${members.map((m) => `<div class="bg-[#FAF6F0] p-3 rounded-xl">${esc(names[m.profile_id] || "(이름 없음)")} · ${esc(LABEL.role[m.role])}${m.relation ? ` · ${esc(m.relation)}` : ""}${m.profile_id === S.user.id ? " (나)" : ""}</div>`).join("")}
+        ${owner ? `<div class="grid sm:grid-cols-4 gap-2">
+          <input id="inv-email" class="field sm:col-span-2" placeholder="가족 이메일"><input id="inv-rel" class="field" placeholder="관계 (예: 손녀)">
+          <select id="inv-role" class="field"><option value="editor">편집</option><option value="viewer">보기</option></select>
+          <button class="btn btn-main sm:col-span-4" onclick="App.invite()">가족 초대</button></div>
+          <p class="text-sm text-[#6B5B4E]">초대받을 가족이 먼저 이 주소에서 한 번 로그인해 있어야 합니다.</p>` : ""}
+      </section>
+
+      ${canEdit() ? `<section class="card p-6 space-y-3">
+        <h3 class="text-xl font-bold text-[#4A3525]">📥 예전 구술 웹 기록 가져오기</h3>
+        <p class="text-[#6B5B4E]">예전 구술 화면에서 [파일(.txt)로 저장하기]로 받은 파일을 고르면, 장·질문·말씀을 이 책으로 옮깁니다. 말씀은 지금 선택된 어르신(${esc(curPerson()?.name || "")}) 것으로 들어갑니다.</p>
+        <input type="file" accept=".txt,text/plain" class="field" onchange="App.importOld(this.files[0])">
+      </section>` : ""}`;
+  }
+  async function saveBook() {
+    const patch = { title: $("bk-title").value.trim() || S.book.title, subtitle: $("bk-sub").value.trim() || null, purpose: $("bk-purpose").value, status: $("bk-status").value, target_date: $("bk-date").value || null, target_reason: $("bk-reason").value.trim() || null };
+    await q(db.from("books").update(patch).eq("id", S.book.id), "저장 실패");
+    Object.assign(S.book, patch); $("hdr-title").textContent = S.book.title; toast("책 정보를 저장했습니다.");
+  }
+  async function saveChapters(silent) {
+    for (const c of S.chapters) {
+      const title = document.querySelector(`[data-ch-title="${c.id}"]`)?.value.trim() || c.title;
+      const min = parseInt(document.querySelector(`[data-ch-min="${c.id}"]`)?.value) || c.min_stories;
+      if (title !== c.title || min !== c.min_stories) await q(db.from("chapters").update({ title, min_stories: min }).eq("id", c.id));
+    }
+    await loadBookData(); if (!silent) { toast("장 구성을 저장했습니다."); renderSettings(); }
+  }
+  async function addChapter() {
+    const title = $("new-ch").value.trim(); if (!title) return toast("장 제목을 넣어 주세요.");
+    await saveChapters(true);
+    await q(db.from("chapters").insert({ book_id: S.book.id, title, sort_order: S.chapters.length + 1 }));
+    await loadBookData(); renderSettings();
+  }
+  async function moveChapter(id, dir) {
+    await saveChapters(true);
+    const i = S.chapters.findIndex((c) => c.id === id), j = i + dir;
+    if (j < 0 || j >= S.chapters.length) return;
+    const arr = [...S.chapters]; [arr[i], arr[j]] = [arr[j], arr[i]];
+    for (let k = 0; k < arr.length; k++) if (arr[k].sort_order !== k + 1) await q(db.from("chapters").update({ sort_order: k + 1 }).eq("id", arr[k].id));
+    await loadBookData(); renderSettings();
+  }
+  async function addPerson() {
+    const name = $("np-name").value.trim(); if (!name) return toast("성함을 넣어 주세요.");
+    const p = await q(db.from("people").insert({ name, default_honorific: $("np-honor").value.trim(), birth_year: parseInt($("np-birth").value) || null, hometown: $("np-home").value.trim() || null, created_by: S.user.id }).select().single());
+    await q(db.from("book_people").insert({ book_id: S.book.id, person_id: p.id, role: $("np-role").value }));
+    await loadBookData(); renderSettings(); toast(`${name} 님을 등록했습니다.`);
+  }
+  async function invite() {
+    const email = $("inv-email").value.trim(); if (!email) return toast("이메일을 넣어 주세요.");
+    await q(db.rpc("add_book_member", { b: S.book.id, member_email: email, member_role: $("inv-role").value, member_relation: $("inv-rel").value.trim() || null }), "초대 실패");
+    toast("가족을 초대했습니다."); renderSettings();
+  }
+
+  // 예전 구술 웹(.txt) 형식:  ----- / [장 제목] (날짜) / 질문 n: ... / (빈 줄) / 아버님 말씀: / 본문
+  function parseOldTxt(t) {
+    const blocks = t.split(/^-{10,}\s*$/m).slice(1), out = [];
+    for (const blk of blocks) {
+      const m = blk.match(/^\s*\[(.+?)\]\s*\((.*?)\)\s*\n질문\s*\d+:\s*([\s\S]*?)\n\s*\n[^\n]*말씀:\s*\n([\s\S]*)$/);
+      if (m) out.push({ chapter: m[1].replace(/^제\s*\d+\s*장\.\s*/, "").replace(/\s*\(이어쓰기\)\s*$/, "").trim(), date: m[2].trim(), question: m[3].trim(), answer: m[4].trim() });
+    }
+    return out;
+  }
+  async function importOld(file) {
+    if (!file) return;
+    const items = parseOldTxt(await file.text());
+    if (!items.length) return toast("예전 구술 웹 형식의 기록을 찾지 못했습니다.");
+    if (!confirm(`기록 ${items.length}개를 이 책으로 가져올까요?`)) return;
+    await saveChapters(true);
+    for (const it of items) {
+      let ch = S.chapters.find((c) => c.title === it.chapter);
+      if (!ch) { ch = await q(db.from("chapters").insert({ book_id: S.book.id, title: it.chapter, sort_order: S.chapters.length + 1 }).select().single()); S.chapters.push(ch); }
+      let qq = S.questions.find((x) => x.text === it.question);
+      if (!qq) { qq = await q(db.from("questions").insert({ book_id: S.book.id, chapter_id: ch.id, text: it.question, source: "family", status: "answered", sort_order: 100 + S.questions.length }).select().single()); S.questions.push(qq); }
+      else if (qq.status !== "answered") await q(db.from("questions").update({ status: "answered" }).eq("id", qq.id));
+      const d = it.date.match(/(\d{4})\D+(\d{1,2})\D+(\d{1,2})/);
+      const told = d ? new Date(+d[1], +d[2] - 1, +d[3], 12).toISOString() : new Date().toISOString();
+      await q(db.from("stories").insert({ person_id: S.personId, question_id: qq.id, transcript: it.answer, told_at: told, recorded_by: S.user.id }));
+    }
+    await loadBookData(); toast(`기록 ${items.length}개를 가져왔습니다.`); setTab("archive");
+  }
+
+  // ---------------------------------------------------------------- 글자 크기
+  function toggleFont() {
+    S.largeFont = !S.largeFont;
+    document.body.classList.toggle("font-scale-large", S.largeFont); document.body.classList.toggle("font-scale-normal", !S.largeFont);
+    $("btn-font-toggle").textContent = S.largeFont ? "🔍 글자 보통으로" : "🔍 글자 더 크게";
+  }
+
+  window.App = {
+    goHome, openBook, createBook, setTab, pickPerson, pickPersonSilently, toggleFont, logout, sendLogin, closeModal,
+    mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer, skipQ, prevQ, openAddQuestion, addQuestion, deleteQuestion, jumpToQ,
+    uploadPhotos, openPhoto, savePhotoComment, savePhotoInfo, deletePhoto, followUp, copyAll, downloadTxt,
+    saveBook, saveChapters, addChapter, moveChapter, addPerson, invite, importOld, _parseOldTxt: parseOldTxt,
+  };
+  $("modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
+  start().catch((e) => { console.error(e); toast("시작하지 못했습니다: " + e.message); });
+})();
