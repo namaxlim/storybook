@@ -5,6 +5,8 @@
 -- 설계도와 다른 점 (베타용, 표시해 둠)
 --  * photos.storage_path 추가: 구글 드라이브 연결 전까지 원본을 Supabase Storage 에 보관.
 --    drive_file_id 는 드라이브 연결 후 채우므로 지금은 비워 둘 수 있음(UQ 는 유지).
+--  * people.login_email 추가: 가족이 어르신 로그인 이메일을 미리 적어 두면, 어르신이 처음 이메일 링크로
+--    로그인할 때 people.profile_id 가 자동으로 연결됨 (설계도 검토사항 ④, 어르신 직접 로그인).
 --  * enum 값은 영어 코드로 두고 화면에서 한국어로 보여 줌 (아래 주석에 대응표).
 -- =====================================================================
 
@@ -41,6 +43,7 @@ create table people (
   hometown            text,
   deceased_on         date,
   profile_id          uuid references profiles(id) on delete set null,
+  login_email         text,                    -- 어르신 로그인용 이메일 (설계도에 없는 칼럼)
   created_by          uuid not null default auth.uid() references profiles(id),
   created_at          timestamptz not null default now()
 );
@@ -229,6 +232,9 @@ begin
   insert into profiles (id, display_name, email)
   values (new.id, coalesce(new.raw_user_meta_data->>'display_name', split_part(new.email,'@',1)), new.email)
   on conflict (id) do nothing;
+  -- 가족이 미리 적어 둔 어르신 이메일이면 그 어르신과 연결
+  update people set profile_id = new.id
+   where profile_id is null and login_email is not null and lower(login_email) = lower(new.email);
   return new;
 end $$;
 create trigger on_auth_user_created after insert on auth.users
@@ -294,7 +300,7 @@ $$;
 -- 어르신 자료를 추가/수정할 수 있는가: 등록자이거나 그 어르신 책의 주인·편집
 create or replace function can_edit_person(p uuid) returns bool
 language sql stable security definer set search_path = public as $$
-  select exists (select 1 from people x where x.id = p and x.created_by = auth.uid())
+  select exists (select 1 from people x where x.id = p and (x.created_by = auth.uid() or x.profile_id = auth.uid()))
       or exists (select 1 from book_people bp join book_members m on m.book_id = bp.book_id
                  where bp.person_id = p and m.profile_id = auth.uid() and m.role in ('owner','editor'));
 $$;
@@ -310,6 +316,13 @@ create or replace function can_edit_photo(ph uuid) returns bool
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from photos x where x.id = ph and x.uploaded_by = auth.uid())
       or exists (select 1 from photo_people pp where pp.photo_id = ph and can_edit_person(pp.person_id));
+$$;
+
+-- 로그인한 사람이 이 책에 나오는 어르신 본인인가
+create or replace function is_book_elder(b uuid) returns bool
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from book_people bp join people p on p.id = bp.person_id
+                 where bp.book_id = b and p.profile_id = auth.uid());
 $$;
 
 create or replace function shares_book_with(other uuid) returns bool
@@ -336,8 +349,32 @@ begin
   return pid;
 end $$;
 
+-- 어르신 로그인 이메일 지정 (그 어르신을 고칠 수 있는 가족만). 이미 가입한 이메일이면 바로 연결.
+create or replace function set_elder_login(person uuid, elder_email text)
+returns text language plpgsql security definer set search_path = public as $$
+declare pid uuid; e text := nullif(lower(trim(elder_email)), '');
+begin
+  if not can_edit_person(person) then raise exception '이 어르신 정보를 고칠 권한이 없습니다.'; end if;
+  if e is not null then select p.id into pid from profiles p where lower(p.email) = e; end if;
+  if pid is not null and exists (select 1 from book_members m where m.profile_id = pid) then
+    raise exception '이 이메일은 가족 계정으로 쓰이고 있습니다. 어르신용 이메일을 따로 넣어 주세요.';
+  end if;
+  update people set login_email = e, profile_id = pid where id = person;
+  return case when e is null then 'cleared' when pid is null then 'waiting' else 'linked' end;
+end $$;
+
+-- 어르신 화면에서 질문 상태만 바꾸기 (어르신은 질문 표를 직접 고칠 수 없음)
+create or replace function elder_mark_question(qid uuid, new_status question_status)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if new_status not in ('asked','answered','skipped') then raise exception '바꿀 수 없는 상태입니다.'; end if;
+  update questions q set status = new_status
+   where q.id = qid and is_book_elder(q.book_id) and not (q.status = 'answered' and new_status <> 'answered');
+end $$;
+
 -- =====================================================================
 -- RLS (설계도 04 권한 규칙)
+-- 어르신 본인(people.profile_id)은 자기가 나오는 책·장·질문을 보고, 자기 구술·사진 말씀을 추가할 수 있음
 -- =====================================================================
 alter table profiles     enable row level security;
 alter table people       enable row level security;
@@ -364,7 +401,7 @@ create view member_names with (security_invoker = false) as
 grant select on member_names to authenticated;
 
 -- 책 / 장 / 설계도 / 책 항목 / 판: 그 책 멤버가 보고, 주인·편집이 고침
-create policy books_select on books for select using (is_book_member(id) or owner_id = auth.uid());
+create policy books_select on books for select using (is_book_member(id) or owner_id = auth.uid() or is_book_elder(id));
 create policy books_insert on books for insert with check (owner_id = auth.uid());
 create policy books_update on books for update using (is_book_member(id, array['owner','editor']::member_role[]));
 create policy books_delete on books for delete using (owner_id = auth.uid());
@@ -375,7 +412,7 @@ create policy members_owner_all on book_members for all
   with check (is_book_member(book_id, array['owner']::member_role[]));
 create policy members_leave on book_members for delete using (profile_id = auth.uid() and role <> 'owner');
 
-create policy book_people_select on book_people for select using (is_book_member(book_id));
+create policy book_people_select on book_people for select using (is_book_member(book_id) or is_book_elder(book_id));
 create policy book_people_write on book_people for all
   using (is_book_member(book_id, array['owner','editor']::member_role[]))
   with check (is_book_member(book_id, array['owner','editor']::member_role[]) and can_see_person(person_id));
@@ -384,7 +421,8 @@ do $$
 declare t text;
 begin
   foreach t in array array['blueprints','chapters','questions','book_items'] loop
-    execute format('create policy %1$s_select on %1$s for select using (is_book_member(book_id))', t);
+    execute format('create policy %1$s_select on %1$s for select using (is_book_member(book_id)%2$s)', t,
+                   case when t in ('chapters','questions') then ' or is_book_elder(book_id)' else '' end);
     execute format('create policy %1$s_write on %1$s for all using (is_book_member(book_id, array[''owner'',''editor'']::member_role[])) with check (is_book_member(book_id, array[''owner'',''editor'']::member_role[]))', t);
   end loop;
 end $$;

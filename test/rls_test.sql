@@ -35,4 +35,22 @@ do $$ begin perform add_book_member('10000000-0000-0000-0000-000000000001','c@x.
 set request.jwt.claim.sub = 'cccccccc-0000-0000-0000-000000000003';
 select (select count(*) from books) b, (select count(*) from people) p, (select count(*) from stories) s, (select count(*) from photos) ph, (select count(*) from storage.objects) obj, (select count(*) from profiles) prof;
 do $$ begin insert into stories(person_id,transcript,recorded_by) values ('20000000-0000-0000-0000-000000000001','침입', auth.uid()); raise exception 'should fail'; exception when others then if sqlerrm='should fail' then raise; end if; raise notice 'C story blocked: %', sqlerrm; end $$;
+
+-- 어르신 D: A 가 이메일을 미리 지정 → D 가 처음 로그인하면 자동 연결
+set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+select set_elder_login('20000000-0000-0000-0000-000000000001', 'D@x.kr') as elder_link;
+insert into people(id,name) values ('20000000-0000-0000-0000-000000000002','다른분');
+reset role;
+insert into auth.users(id,email) values ('dddddddd-0000-0000-0000-000000000004','d@x.kr');
+select profile_id is not null as elder_auto_linked from people where id='20000000-0000-0000-0000-000000000001';
+set role authenticated;
+set request.jwt.claim.sub = 'dddddddd-0000-0000-0000-000000000004';
+select (select count(*) from books) b, (select count(*) from chapters) ch, (select count(*) from questions) q, (select count(*) from people) p, (select count(*) from book_members) mem, (select count(*) from photos) ph;
+insert into stories(person_id,question_id,transcript) values ('20000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000001','어르신이 직접 말씀');
+select elder_mark_question('40000000-0000-0000-0000-000000000001','answered');
+update questions set text='hack';
+select count(*)=0 as elder_cannot_edit_question from questions where text='hack';
+do $$ begin insert into stories(person_id,transcript,recorded_by) values ('20000000-0000-0000-0000-000000000002','남 대신', auth.uid()); raise exception 'should fail'; exception when others then if sqlerrm='should fail' then raise; end if; raise notice 'elder other-person story blocked'; end $$;
+set request.jwt.claim.sub = 'bbbbbbbb-0000-0000-0000-000000000002';
+do $$ begin perform set_elder_login('20000000-0000-0000-0000-000000000001','a@x.kr'); raise exception 'should fail'; exception when others then if sqlerrm='should fail' then raise; end if; raise notice 'family email as elder blocked: %', sqlerrm; end $$;
 select 'ALL RLS TESTS PASSED' as result;

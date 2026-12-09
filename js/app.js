@@ -216,8 +216,9 @@
     $("tabs").classList.add("hidden");
     $("view").innerHTML = `
       <section class="card p-8 flex flex-col gap-4">
-        <h2 class="serif text-2xl font-bold text-[#4A3525]">가족 로그인</h2>
-        <p class="text-lg text-[#6B5B4E]">이메일을 넣으시면 로그인 링크를 보내 드립니다. 비밀번호는 필요 없습니다.</p>
+        <h2 class="serif text-2xl font-bold text-[#4A3525]">로그인</h2>
+        <p class="text-lg text-[#6B5B4E]">가족도 어르신도 이메일만 넣으시면 로그인 링크를 보내 드립니다. 비밀번호는 필요 없습니다. 메일의 링크를 누르면 이 화면으로 돌아옵니다.</p>
+        <p class="text-base text-[#8C6D53]">어르신께서는 가족이 [설정]에 적어 둔 이메일로 로그인하시면 바로 어르신 화면이 열립니다.</p>
         <input id="login-email" type="email" class="field" placeholder="예: family@example.com">
         <button class="btn btn-main text-xl py-4" onclick="App.sendLogin()">로그인 링크 받기</button>
       </section>`;
@@ -245,6 +246,17 @@
     const ids = mem.map((m) => m.book_id);
     S.books = ids.length ? await q(db.from("books").select("*").in("id", ids).order("created_at")) : [];
     S.books.forEach((b) => (b.my_role = mem.find((m) => m.book_id === b.id)?.role));
+    // 어르신 본인 계정: 내가 연결된 어르신(people.profile_id)이 나오는 책
+    const me = await q(db.from("people").select("*").eq("profile_id", S.user.id));
+    if (me.length) {
+      const bp = await q(db.from("book_people").select("*").in("person_id", me.map((p) => p.id)));
+      const extra = bp.map((x) => x.book_id).filter((id) => !ids.includes(id));
+      if (extra.length) {
+        const eb = await q(db.from("books").select("*").in("id", [...new Set(extra)]));
+        eb.forEach((b) => { b.my_role = "elder"; b.elder_person_id = bp.find((x) => x.book_id === b.id).person_id; });
+        S.books = S.books.concat(eb);
+      }
+    }
   }
   function goHome() { if (!S.user) return; Rec.discard(); S.book = null; localStorage.removeItem("storybook_last_book"); $("hdr-title").textContent = "이야기책"; renderHome(); }
   function renderHome() {
@@ -254,7 +266,7 @@
       <div class="flex flex-col gap-3">
         ${S.books.map((b) => `
           <button onclick="App.openBook('${b.id}')" class="card p-5 text-left hover:border-[#B45309]">
-            <div class="text-sm font-bold text-[#8C6D53]">${esc(LABEL.purpose[b.purpose])} · ${esc(LABEL.bookStatus[b.status])} · 내 권한: ${esc(LABEL.role[b.my_role] || "")}</div>
+            <div class="text-sm font-bold text-[#8C6D53]">${esc(LABEL.purpose[b.purpose])} · ${esc(LABEL.bookStatus[b.status])} · ${b.my_role === "elder" ? "어르신 본인" : "내 권한: " + esc(LABEL.role[b.my_role] || "")}</div>
             <div class="serif text-2xl font-bold mt-1">${esc(b.title)}</div>
             ${b.subtitle ? `<div class="text-[#6B5B4E]">${esc(b.subtitle)}</div>` : ""}
           </button>`).join("") || `<p class="text-lg text-[#6B5B4E]">아직 책이 없습니다. 아래에서 첫 책을 만들어 주세요.${useSupabase ? " 가족이 초대해 줬다면 초대받은 책이 여기에 보입니다." : ""}</p>`}
@@ -308,7 +320,9 @@
     if (!S.book) return renderHome();
     localStorage.setItem("storybook_last_book", id);
     $("hdr-title").textContent = S.book.title;
+    S.elderPreview = null;
     await loadBookData();
+    if (S.book.my_role === "elder") { S.personId = S.book.elder_person_id; S.largeFont || toggleFont(); }
     S.qIndex = 0; setTab(S.tab || "interview");
   }
   async function loadBookData() {
@@ -321,17 +335,30 @@
     const chOrder = (cid) => { const i = S.chapters.findIndex((c) => c.id === cid); return i < 0 ? 999 : i; };
     S.questions = qs.sort((a, b) => chOrder(a.chapter_id) - chOrder(b.chapter_id) || a.sort_order - b.sort_order);
   }
-  const canEdit = () => ["owner", "editor"].includes(S.book?.my_role);
+  const isElder = () => S.book?.my_role === "elder" || !!S.elderPreview;
+  const canEdit = () => !S.elderPreview && ["owner", "editor"].includes(S.book?.my_role);
+  const canTell = () => canEdit() || isElder(); // 말씀 저장 가능 (가족 주인·편집 또는 어르신 본인)
+  async function markQ(cq, status) {
+    if (canEdit()) await q(db.from("questions").update({ status }).eq("id", cq.id));
+    else if (isElder()) await q(db.rpc("elder_mark_question", { qid: cq.id, new_status: status }));
+    else return;
+    cq.status = status;
+  }
 
   function setTab(tab) {
     Rec.discard(); speechSynthesis?.cancel?.();
+    if (isElder() && !["interview", "photos"].includes(tab)) tab = "interview";
     S.tab = tab;
     $("tabs").classList.remove("hidden");
+    $("tabs").classList.toggle("grid-cols-4", !isElder()); $("tabs").classList.toggle("grid-cols-2", isElder());
+    document.querySelectorAll('#tabs [data-tab="archive"], #tabs [data-tab="settings"]').forEach((b) => b.classList.toggle("hidden", isElder()));
+    $("elder-banner")?.remove();
+    if (S.elderPreview) $("tabs").insertAdjacentHTML("afterend", `<div id="elder-banner" class="max-w-3xl mx-auto mt-2 px-3 py-2 rounded-xl bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] font-bold flex items-center justify-between gap-2">👀 어르신 화면 미리보기 중 <button class="btn btn-brown text-sm" onclick="App.endElderPreview()">가족 화면으로</button></div>`);
     document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.classList.toggle("tab-on", b.dataset.tab === tab));
     ({ interview: renderInterview, photos: renderPhotos, archive: renderArchive, settings: renderSettings })[tab]();
   }
   function personPicker(onchange = "App.pickPerson(this.value)") {
-    if (S.people.length < 2) return "";
+    if (S.people.length < 2 || isElder()) return "";
     return `<label class="flex items-center gap-2 text-lg font-bold text-[#4A3525]">말씀하시는 분
       <select class="field !w-auto" onchange="${onchange}">${S.people.map((p) => `<option value="${p.id}" ${p.id === S.personId ? "selected" : ""}>${esc(p.name)} (${esc(honor(p))})</option>`).join("")}</select></label>`;
   }
@@ -356,7 +383,7 @@
     const cq = list[S.qIndex];
     const ch = S.chapters.find((c) => c.id === cq.chapter_id);
     const prev = await q(db.from("stories").select("*").eq("question_id", cq.id).order("told_at"));
-    if (cq.status === "pending" && canEdit()) { db.from("questions").update({ status: "asked" }).eq("id", cq.id).then(() => {}); cq.status = "asked"; }
+    if (cq.status === "pending" && canTell()) markQ(cq, "asked").catch(() => {});
     let photo = null;
     if (cq.photo_id) photo = (await q(db.from("photos").select("*").eq("id", cq.photo_id)))[0];
 
@@ -406,7 +433,7 @@
     const list = visibleQuestions(), cq = list[S.qIndex];
     const text = $("answer-input").value.trim();
     if (text) {
-      if (!canEdit()) return toast("'보기' 권한으로는 저장할 수 없습니다.");
+      if (!canTell()) return toast("'보기' 권한으로는 저장할 수 없습니다.");
       const audio = await Rec.finish("answer-input");
       const a = await uploadAudio(audio);
       await q(db.from("stories").insert({
@@ -414,8 +441,7 @@
         period_text: $("ans-period").value.trim() || null, place_text: $("ans-place").value.trim() || null,
         told_at: new Date().toISOString(), recorded_by: S.user.id, ...a,
       }), "저장 실패");
-      await q(db.from("questions").update({ status: "answered" }).eq("id", cq.id));
-      cq.status = "answered";
+      await markQ(cq, "answered");
       toast(`${honor(curPerson())}의 소중한 이야기가 저장되었습니다!`);
     } else Rec.discard();
     if (S.qIndex < list.length - 1) S.qIndex++; else if (text) toast("준비된 질문을 모두 마쳤습니다. 📚 모음에서 확인해 주세요!");
@@ -425,7 +451,7 @@
     const list = visibleQuestions(), cq = list[S.qIndex];
     Rec.discard();
     let moved = false;
-    if (canEdit() && !["answered", "skipped"].includes(cq.status)) { await q(db.from("questions").update({ status: "skipped" }).eq("id", cq.id)); cq.status = "skipped"; moved = true; }
+    if (canTell() && !["answered", "skipped"].includes(cq.status)) { await markQ(cq, "skipped"); moved = true; }
     // 건너뛴 질문은 맨 뒤로 가므로 같은 자리에 다음 질문이 옴
     S.qIndex = Math.min(moved ? S.qIndex : S.qIndex + 1, visibleQuestions().length - 1);
     renderInterview();
@@ -589,7 +615,7 @@
               <div class="text-sm text-[#6B5B4E] mt-1">${esc(tellers[s.person_id] || "")} 말씀 · ${fmtDate(s.told_at)} · 받아 적은 분 ${esc(recorders[s.recorded_by] || "")}
                 ${canEdit() ? ` · <button class="underline" onclick="App.followUp('${s.id}')">↪️ 이어서 여쭙기</button>` : ""}</div>
             </div>`).join("") || `<p class="text-lg text-[#6B5B4E]">아직 말씀이 없습니다. 사진을 보여 드리며 "이 사진은 언제, 어디서 찍으신 거예요?" 하고 여쭤 보세요.</p>`}
-          ${canEdit() ? `<div class="pt-2 border-t border-[#C9DDCF]">
+          ${canTell() ? `<div class="pt-2 border-t border-[#C9DDCF]">
               ${personPicker("App.pickPersonSilently(this.value)")}
               <div class="text-lg font-bold text-[#5C4033] my-2">＋ 새 말씀 남기기</div>
               ${micBlock("photo-comment", "이 사진을 보시며 떠오르는 이야기를 말씀해 주세요.", 4)}
@@ -779,7 +805,15 @@
 
       <section class="card p-6 space-y-3">
         <h3 class="text-xl font-bold text-[#4A3525]">👴 이 책의 어르신</h3>
-        ${S.people.map((p) => `<div class="bg-[#FAF6F0] p-3 rounded-xl text-lg"><b>${esc(p.name)}</b> · ${esc(LABEL.personRole[p.role])} · 이 책에서 호칭 "${esc(honor(p))}"${p.birth_year ? ` · ${p.birth_year}년생` : ""}${p.hometown ? ` · 고향 ${esc(p.hometown)}` : ""}</div>`).join("")}
+        ${S.people.map((p) => `<div class="bg-[#FAF6F0] p-3 rounded-xl space-y-2">
+          <div class="text-lg"><b>${esc(p.name)}</b> · ${esc(LABEL.personRole[p.role])} · 이 책에서 호칭 "${esc(honor(p))}"${p.birth_year ? ` · ${p.birth_year}년생` : ""}${p.hometown ? ` · 고향 ${esc(p.hometown)}` : ""}</div>
+          <div class="text-sm font-bold ${p.profile_id ? "text-[#1E6B43]" : p.login_email ? "text-[#B45309]" : "text-[#6B5B4E]"}">어르신 로그인: ${p.profile_id ? "연결됨 ✓" : p.login_email ? "첫 로그인 기다리는 중" : "없음 (가족 화면으로만 진행)"}${p.login_email ? ` · ${esc(p.login_email)}` : ""}</div>
+          ${canEdit() ? `<div class="flex flex-wrap gap-2">
+            <input class="field flex-1 min-w-[12rem] !py-2" type="email" data-elder-email="${p.id}" value="${esc(p.login_email)}" placeholder="어르신 로그인 이메일 (선택)">
+            <button class="btn btn-brown text-sm" onclick="App.setElderLogin('${p.id}')">로그인 이메일 저장</button>
+            <button class="btn btn-amber text-sm" onclick="App.startElderPreview('${p.id}')">👀 어르신 화면 미리보기</button></div>` : ""}
+        </div>`).join("")}
+        ${canEdit() ? `<p class="text-sm text-[#6B5B4E]">어르신 이메일을 저장해 두면, 어르신이 그 이메일로 처음 로그인하실 때 자동으로 연결되어 큰 글씨 어르신 화면(구술·사진만)이 열립니다. 어르신 휴대폰에서 가족이 한 번 대신 로그인해 드리면 그 뒤로는 로그인 상태가 유지됩니다.</p>` : ""}
         ${canEdit() ? `<details><summary class="cursor-pointer font-bold text-[#92400E]">＋ 어르신 더 등록하기 (부부 이야기 등)</summary>
           <div class="grid sm:grid-cols-2 gap-3 mt-3">
             <input id="np-name" class="field" placeholder="성함"><input id="np-honor" class="field" placeholder="호칭 (예: 어머님)">
@@ -838,6 +872,14 @@
     await q(db.from("book_people").insert({ book_id: S.book.id, person_id: p.id, role: $("np-role").value }));
     await loadBookData(); renderSettings(); toast(`${name} 님을 등록했습니다.`);
   }
+  async function setElderLogin(personId) {
+    const email = document.querySelector(`[data-elder-email="${personId}"]`).value.trim();
+    const r = await q(db.rpc("set_elder_login", { person: personId, elder_email: email }), "저장 실패");
+    toast(r === "linked" ? "어르신 계정과 연결했습니다." : r === "waiting" ? "저장했습니다. 어르신이 이 이메일로 처음 로그인하시면 연결됩니다." : "어르신 로그인을 지웠습니다.");
+    await loadBookData(); renderSettings();
+  }
+  function startElderPreview(personId) { S.elderPreview = true; S.personId = personId; S.qIndex = 0; setTab("interview"); }
+  function endElderPreview() { S.elderPreview = null; $("elder-banner")?.remove(); setTab("settings"); }
   async function invite() {
     const email = $("inv-email").value.trim(); if (!email) return toast("이메일을 넣어 주세요.");
     await q(db.rpc("add_book_member", { b: S.book.id, member_email: email, member_role: $("inv-role").value, member_relation: $("inv-rel").value.trim() || null }), "초대 실패");
@@ -883,7 +925,7 @@
     goHome, openBook, createBook, setTab, pickPerson, pickPersonSilently, toggleFont, logout, sendLogin, closeModal,
     mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer, skipQ, prevQ, openAddQuestion, addQuestion, deleteQuestion, jumpToQ,
     uploadPhotos, openPhoto, savePhotoComment, savePhotoInfo, deletePhoto, followUp, copyAll, downloadTxt,
-    saveBook, saveChapters, addChapter, moveChapter, addPerson, invite, importOld, _parseOldTxt: parseOldTxt,
+    saveBook, saveChapters, setElderLogin, startElderPreview, endElderPreview, addChapter, moveChapter, addPerson, invite, importOld, _parseOldTxt: parseOldTxt,
   };
   $("modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
   start().catch((e) => { console.error(e); toast("시작하지 못했습니다: " + e.message); });

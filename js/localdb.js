@@ -6,7 +6,7 @@
 
   const DEFAULTS = {
     profiles: () => ({ display_name: "나(체험)", email: DEMO_USER.email, phone: null }),
-    people: () => ({ default_honorific: "", birth_year: null, hometown: null, deceased_on: null, profile_id: null, created_by: DEMO_USER.id }),
+    people: () => ({ default_honorific: "", birth_year: null, hometown: null, deceased_on: null, profile_id: null, login_email: null, created_by: DEMO_USER.id }),
     books: () => ({ subtitle: null, purpose: "autobiography", status: "collecting", target_date: null, target_reason: null, template_id: "basic", drive_folder_id: null, owner_id: DEMO_USER.id }),
     book_members: () => ({ role: "editor", relation: null }),
     book_people: () => ({ role: "main", honorific: null }),
@@ -105,7 +105,11 @@
     isDemo: true,
     from: (t) => new Query(t === "member_names" ? "profiles" : t),
     storage,
-    async rpc(name) { return { data: null, error: { message: "체험 모드에서는 가족 초대를 할 수 없습니다. Supabase 를 연결해 주세요." } }; },
+    async rpc(name, args = {}) {
+      if (name === "elder_mark_question") { await new Query("questions").update({ status: args.new_status }).eq("id", args.qid); return { data: null, error: null }; }
+      if (name === "set_elder_login") { const e = (args.elder_email || "").trim().toLowerCase() || null; await new Query("people").update({ login_email: e }).eq("id", args.person); return { data: e ? "waiting" : "cleared", error: null }; }
+      return { data: null, error: { message: "체험 모드에서는 가족 초대를 할 수 없습니다. Supabase 를 연결해 주세요." } };
+    },
     auth: {
       async getSession() { return { data: { session: { user: DEMO_USER } } }; },
       onAuthStateChange() { return { data: { subscription: { unsubscribe() {} } } }; },
