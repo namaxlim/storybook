@@ -41,6 +41,19 @@ const inPreview = window.top !== window;
         <div class="grid grid-cols-2 gap-3"><button class="btn btn-soft text-lg py-3" onclick="_askDone(false)">아니요</button><button class="btn btn-main text-lg py-3" onclick="_askDone(true)">예</button></div></div>`);
     });
   }
+  // 저장 버튼 두 번 누름 방지: 같은 작업이 끝나기 전에는 다시 실행하지 않고, 누른 버튼을 잠시 잠금
+  const busy = new Set();
+  function once(name, fn) {
+    return async (...args) => {
+      if (busy.has(name)) return;
+      busy.add(name);
+      const btn = document.activeElement?.tagName === "BUTTON" ? document.activeElement : null;
+      const label = btn?.innerHTML;
+      if (btn) { btn.disabled = true; btn.style.opacity = ".6"; btn.innerHTML = "처리 중..."; }
+      try { return await fn(...args); }
+      finally { busy.delete(name); if (btn && btn.isConnected) { btn.disabled = false; btn.style.opacity = ""; btn.innerHTML = label; } }
+    };
+  }
   function openModal(html) { $("modal-box").innerHTML = html; $("modal").classList.remove("hidden"); }
   function closeModal() { Rec.discard(); $("modal").classList.add("hidden"); $("modal-box").innerHTML = ""; }
 
@@ -924,10 +937,10 @@ const inPreview = window.top !== window;
   }
 
   window.App = {
-    goHome, openBook, createBook, setTab, pickPerson, pickPersonSilently, toggleFont, logout, sendLogin, closeModal,
-    mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer, skipQ, prevQ, openAddQuestion, addQuestion, deleteQuestion, jumpToQ,
-    uploadPhotos, openPhoto, savePhotoComment, savePhotoInfo, deletePhoto, followUp, copyAll, downloadTxt,
-    saveBook, saveChapters, setElderLogin, startElderPreview, endElderPreview, addChapter, moveChapter, addPerson, invite, importOld, _parseOldTxt: parseOldTxt,
+    goHome, openBook, createBook: once("createBook", createBook), setTab, pickPerson, pickPersonSilently, toggleFont, logout, sendLogin, closeModal,
+    mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
+    uploadPhotos: once("uploadPhotos", uploadPhotos), openPhoto, savePhotoComment: once("savePhotoComment", savePhotoComment), savePhotoInfo: once("savePhotoInfo", savePhotoInfo), deletePhoto, followUp, copyAll, downloadTxt,
+    saveBook, saveChapters, setElderLogin, startElderPreview, endElderPreview, addChapter: once("addChapter", addChapter), moveChapter, addPerson: once("addPerson", addPerson), invite: once("invite", invite), importOld: once("importOld", importOld), _parseOldTxt: parseOldTxt,
   };
   $("modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
   start().catch((e) => { console.error(e); toast("시작하지 못했습니다: " + e.message); });
