@@ -15,3 +15,9 @@ grant update (display_name, phone) on public.profiles to authenticated;
 alter view public.member_names set (security_invoker = true);
 revoke all on public.member_names from anon;
 grant select on public.member_names to authenticated;
+
+-- 표 접근 권한 (2026-12-09 추가 적용)
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.people, public.books, public.book_members, public.book_people, public.blueprints,
+  public.chapters, public.photos, public.photo_people, public.questions, public.book_items to authenticated;
+grant select, insert on public.stories, public.revisions, public.approvals, public.editions to authenticated;

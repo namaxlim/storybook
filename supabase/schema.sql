@@ -505,3 +505,12 @@ revoke execute on function handle_new_user(), handle_new_book(), blueprint_set_c
 grant execute on function add_book_member(uuid, text, member_role, text), can_edit_person(uuid), can_edit_photo(uuid),
   can_see_person(uuid), can_see_photo(uuid), elder_mark_question(uuid, question_status), is_book_elder(uuid),
   is_book_member(uuid, member_role[]), set_elder_login(uuid, text), shares_book_with(uuid) to authenticated;
+
+-- =====================================================================
+-- 표 접근 권한 (요즘 Supabase 새 프로젝트는 public 표를 자동 공개하지 않으므로 직접 부여)
+-- 실제로 누가 어떤 행을 보는지는 위의 RLS 가 정함
+-- =====================================================================
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on people, books, book_members, book_people, blueprints,
+  chapters, photos, photo_people, questions, book_items to authenticated;
+grant select, insert on stories, revisions, approvals, editions to authenticated;
