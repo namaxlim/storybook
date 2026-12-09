@@ -1,5 +1,5 @@
 // =====================================================================
-// book-ai : 책 한 권의 말씀(구술)과 사진을 Claude 가 통째로 읽고
+// book-ai : 책 한 권의 말씀(구술)과 사진을 AI(기본 Gemini)가 통째로 읽고
 //           요약·인물·연표·사진 설명·빈칸 + 어르신 맞춤 질문을 만듭니다.
 // 호출: 앱에서 db.functions.invoke("book-ai", { body: { book_id, person_id, count } })
 // 비밀: GEMINI_API_KEY (Supabase → Edge Functions → Secrets 에 등록, 화면 코드에는 없음)
@@ -137,7 +137,7 @@ async function buildContent(sb: SupabaseClient, d: Awaited<ReturnType<typeof gat
 type AiOut = { result: any; model: string; input_tokens: number | null; output_tokens: number | null };
 
 async function askGemini(content: Part[]): Promise<AiOut> {
-  const ai = new GoogleGenAI({ apiKey: Deno.env.get("GEMINI_API_KEY")!, apiVersion: "v1beta" }) // 문서 예시와 같은 v1beta 주소;
+  const ai = new GoogleGenAI({ apiKey: Deno.env.get("GEMINI_API_KEY")!, apiVersion: "v1beta" }); // 문서 예시와 같은 v1beta 주소
   const res = await ai.models.generateContent({
     model: GEMINI_MODEL,
     contents: [{ role: "user", parts: content.map((p) => ("jpeg" in p ? { inlineData: { mimeType: "image/jpeg", data: p.jpeg } } : { text: p.text })) }],
