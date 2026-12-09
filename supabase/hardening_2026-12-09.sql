@@ -13,6 +13,5 @@ revoke select, update on public.profiles from anon, authenticated;
 grant select (id, display_name, created_at) on public.profiles to authenticated;
 grant update (display_name, phone) on public.profiles to authenticated;
 alter view public.member_names set (security_invoker = true);
-create or replace view public.member_names as select id, display_name from public.profiles;
 revoke all on public.member_names from anon;
 grant select on public.member_names to authenticated;
