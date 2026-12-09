@@ -94,7 +94,7 @@
         if (e.error === "no-speech" || e.error === "aborted") return;
         const msg = { "not-allowed": "마이크 사용 권한이 막혀 있습니다. 주소창 왼쪽 자물쇠 → 마이크 허용으로 바꿔 주세요.",
           "service-not-allowed": "이 브라우저에서는 말로 적기를 쓸 수 없습니다. 크롬으로 열어 주세요.",
-          "audio-capture": "마이크를 찾지 못했습니다. 마이크 연결을 확인해 주세요.",
+          "audio-capture": "마이크를 쓸 수 없습니다. 노션·줌 등 다른 프로그램이 마이크를 쓰고 있는지, 마이크가 연결되어 있는지 확인해 주세요.",
           network: "말로 적기는 인터넷 연결이 필요합니다. 연결을 확인해 주세요." }[e.error] || "말로 적기 오류: " + e.error;
         this.fails = (this.fails || 0) + 1; toast(msg); this.stop();
       };
@@ -142,7 +142,7 @@
       try { this.recognition.start(); } catch (e) { this.diag("시작 실패: " + e.message); }
       this.heard = false;
       clearTimeout(this._silenceTimer);
-      this._silenceTimer = setTimeout(() => { if (this.active && !this.heard) toast("말씀이 들리지 않습니다. 마이크 권한과 소리 크기를 확인해 주세요."); }, 9000);
+      this._silenceTimer = setTimeout(() => { if (this.active && !this.heard) toast(this.diagLog.includes("소리 들림") ? "말씀이 글로 바뀌지 않습니다. 조금 더 크고 또박또박 말씀해 주세요." : "마이크에 소리가 들어오지 않습니다. 노션·줌·카카오톡 등 다른 프로그램이 마이크를 쓰고 있으면 끄고 다시 눌러 주세요."); }, 9000);
       if (keepVoice()) await this.startAudio();
     },
     async startAudio() {
