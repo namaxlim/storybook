@@ -5,7 +5,9 @@
 
   // ---------------------------------------------------------------- 공통
   const cfg = window.STORYBOOK_CONFIG || {};
-  const useSupabase = !!(cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase);
+  // Claude 미리보기 창 안에서는 외부 서버 연결이 막혀 있어 항상 체험 모드
+const inPreview = window.top !== window;
+  const useSupabase = !inPreview && !!(cfg.SUPABASE_URL && cfg.SUPABASE_ANON_KEY && window.supabase);
   const db = useSupabase ? window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY) : window.createLocalDb();
 
   const $ = (id) => document.getElementById(id);

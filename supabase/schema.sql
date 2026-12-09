@@ -396,8 +396,12 @@ alter table editions     enable row level security;
 -- (행 단위 RLS 라 이메일 칼럼을 숨기려면 아래 member_names 뷰를 쓰고 profiles 직접 조회는 본인만)
 create policy profiles_self_select on profiles for select using (id = auth.uid());
 create policy profiles_self_update on profiles for update using (id = auth.uid()) with check (id = auth.uid());
-create view member_names with (security_invoker = false) as
-  select p.id, p.display_name from profiles p where p.id = auth.uid() or shares_book_with(p.id);
+create policy profiles_shared_select on profiles for select using (shares_book_with(id));
+revoke select, update on profiles from anon, authenticated;
+grant select (id, display_name, created_at) on profiles to authenticated;   -- 이메일·전화는 API 로 안 보임
+grant update (display_name, phone) on profiles to authenticated;
+create view member_names with (security_invoker = true) as select id, display_name from profiles;
+revoke all on member_names from anon;
 grant select on member_names to authenticated;
 
 -- 책 / 장 / 설계도 / 책 항목 / 판: 그 책 멤버가 보고, 주인·편집이 고침
@@ -488,3 +492,16 @@ create policy storage_read_audio on storage.objects for select to authenticated
            (storage.foldername(name))[1] = auth.uid()::text
         or exists (select 1 from stories s where s.audio_file_id = name and can_see_person(s.person_id))
         or exists (select 1 from approvals a where a.audio_file_id = name and can_see_person(a.person_id))));
+
+-- =====================================================================
+-- 함수 실행 권한: 로그인 안 한 사람(anon)은 불가, 트리거 함수는 API 로 호출 불가
+-- =====================================================================
+revoke execute on function add_book_member(uuid, text, member_role, text), can_edit_person(uuid), can_edit_photo(uuid),
+  can_see_person(uuid), can_see_photo(uuid), elder_mark_question(uuid, question_status), is_book_elder(uuid),
+  is_book_member(uuid, member_role[]), set_elder_login(uuid, text), shares_book_with(uuid),
+  handle_new_user(), handle_new_book(), blueprint_set_current(), forbid_story_change()
+  from public, anon;
+revoke execute on function handle_new_user(), handle_new_book(), blueprint_set_current(), forbid_story_change() from authenticated;
+grant execute on function add_book_member(uuid, text, member_role, text), can_edit_person(uuid), can_edit_photo(uuid),
+  can_see_person(uuid), can_see_photo(uuid), elder_mark_question(uuid, question_status), is_book_elder(uuid),
+  is_book_member(uuid, member_role[]), set_elder_login(uuid, text), shares_book_with(uuid) to authenticated;
