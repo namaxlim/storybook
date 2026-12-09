@@ -88,14 +88,23 @@
         const el = $(this.targetId); if (!el) return;
         el.value = this.finalText + (interim ? " " + interim : ""); el.scrollTop = el.scrollHeight;
       };
-      r.onerror = (e) => { if (e.error === "not-allowed") toast("마이크 사용 권한을 허용해 주세요."); if (e.error !== "no-speech") this.stop(); };
+      r.onresult = ((orig) => (e) => { this.heard = true; orig(e); })(r.onresult);
+      r.onerror = (e) => {
+        console.warn("음성 인식 오류:", e.error);
+        if (e.error === "no-speech" || e.error === "aborted") return;
+        const msg = { "not-allowed": "마이크 사용 권한이 막혀 있습니다. 주소창 왼쪽 자물쇠 → 마이크 허용으로 바꿔 주세요.",
+          "service-not-allowed": "이 브라우저에서는 말로 적기를 쓸 수 없습니다. 크롬으로 열어 주세요.",
+          "audio-capture": "마이크를 찾지 못했습니다. 마이크 연결을 확인해 주세요.",
+          network: "말로 적기는 인터넷 연결이 필요합니다. 연결을 확인해 주세요." }[e.error] || "말로 적기 오류: " + e.error;
+        this.fails = (this.fails || 0) + 1; toast(msg); this.stop();
+      };
       r.onend = () => { if (this.active) { try { r.start(); } catch { this.stop(); } } };
     },
     // Claude 아티팩트 미리보기 안에서는 브라우저 마이크가 막혀 있어 플랫폼 받아쓰기(dictation)를 씀
     dict: null,
     useDictation(d) {
       this.dict = d;
-      d.onPartial(({ text }) => { const el = $(this.targetId); if (el && this.active) el.value = this.finalText + (text ? " " + text : ""); });
+      d.onPartial(({ text }) => { this.heard = true; const el = $(this.targetId); if (el && this.active) el.value = this.finalText + (text ? " " + text : ""); });
       d.onFinal(({ text }) => { if (!text) return; this.finalText += (this.finalText ? " " : "") + text.trim(); const el = $(this.targetId); if (el) el.value = this.finalText; });
       d.onState(({ state }) => { if (state === "idle" && this.active) { this.active = false; this.ui(false); } });
     },
@@ -112,13 +121,17 @@
         this.dict.start().catch((e) => { this.active = false; this.ui(false); toast(String(e?.message || e).includes("not_granted") ? "받아쓰기 권한이 없어 글로 적어 주셔야 합니다." : "받아쓰기를 시작하지 못했습니다."); });
         return;
       }
+      if (window.top !== window && window.claude && !this.dict) { toast("받아쓰기를 준비하는 중입니다. 몇 초 뒤 다시 눌러 주세요."); return; }
       if (!this.recognition) { toast("말로 적기는 크롬(Chrome)이나 엣지(Edge)에서 됩니다. 글로 적어 주셔도 됩니다."); return; }
       window.speechSynthesis?.cancel();
       this.targetId = targetId; this.btnId = btnId;
       this.finalText = ($(targetId)?.value || "").trim();
       this.active = true; this.ui(true);
       try { this.recognition.start(); } catch {}
-      if (localStorage.getItem("storybook_keep_voice") !== "0") await this.startAudio();
+      this.heard = false;
+      clearTimeout(this._silenceTimer);
+      this._silenceTimer = setTimeout(() => { if (this.active && !this.heard) toast("말씀이 들리지 않습니다. 마이크 권한과 소리 크기를 확인해 주세요."); }, 9000);
+      if (keepVoice()) await this.startAudio();
     },
     async startAudio() {
       try {
@@ -160,6 +173,12 @@
       const st = document.querySelector(`[data-rec-status="${this.targetId}"]`); if (st) st.classList.toggle("hidden", !on);
     },
   };
+  const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  function keepVoice() {
+    let v = null; try { v = localStorage.getItem("storybook_keep_voice"); } catch {}
+    return v === null ? !isPhone : v === "1";
+  }
+  function setKeepVoice(on) { try { localStorage.setItem("storybook_keep_voice", on ? "1" : "0"); } catch {} toast(on ? "목소리 녹음을 켰습니다. 글자가 안 적히면 다시 꺼 주세요." : "목소리 녹음을 껐습니다. 말씀은 글로만 적습니다."); }
   async function uploadAudio(audio) {
     if (!audio) return { audio_file_id: null, audio_seconds: null };
     const ext = audio.type.includes("mp4") ? "m4a" : audio.type.includes("ogg") ? "ogg" : "webm";
@@ -180,6 +199,7 @@
         class="mt-4 w-full py-6 px-6 rounded-2xl bg-[#B91C1C] text-white font-black text-2xl sm:text-3xl shadow-lg flex items-center justify-center gap-3 transition">
         <span data-icon class="text-3xl sm:text-4xl">🎙️</span><span data-label>말씀 시작하기</span>
       </button>
+      ${window.top === window ? `<label class="mt-3 flex items-center justify-center gap-2 text-base text-[#6B5B4E]"><input type="checkbox" class="w-5 h-5" ${keepVoice() ? "checked" : ""} onchange="App.setKeepVoice(this.checked)"> 목소리도 녹음해 두기 (책 QR용)</label>` : ""}
       <p class="mt-2 text-base sm:text-lg text-[#6B5B4E] text-center">${Rec.supported() ? "버튼을 누르시고 말씀하신 뒤, 끝나면 한 번 더 눌러주세요." : "※ 말로 적기는 크롬·엣지 브라우저에서 됩니다. 글로 적어 주셔도 됩니다."}</p>`;
   }
 
@@ -868,7 +888,7 @@
 
   window.App = {
     goHome, openBook, createBook, setTab, pickPerson, pickPersonSilently, toggleFont, logout, sendLogin, closeModal,
-    mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer, skipQ, prevQ, openAddQuestion, addQuestion, deleteQuestion, jumpToQ,
+    mic: (t, b) => Rec.toggle(t, b), setKeepVoice, speakQ, saveAnswer, skipQ, prevQ, openAddQuestion, addQuestion, deleteQuestion, jumpToQ,
     uploadPhotos, openPhoto, savePhotoComment, savePhotoInfo, deletePhoto, followUp, copyAll, downloadTxt,
     saveBook, saveChapters, addChapter, moveChapter, addPerson, invite, importOld, _parseOldTxt: parseOldTxt,
   };
