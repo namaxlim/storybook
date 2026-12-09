@@ -31,6 +31,14 @@
     if (error) { console.error(error); toast((failMsg ? failMsg + ": " : "") + (error.message || "오류")); throw error; }
     return data;
   }
+  function ask(msg) {
+    return new Promise((res) => {
+      const prev = $("modal").classList.contains("hidden") ? null : $("modal-box").innerHTML;
+      window._askDone = (v) => { if (prev) $("modal-box").innerHTML = prev; else closeModal(); res(v); };
+      openModal(`<div class="p-6 space-y-5"><p class="text-xl font-bold text-[#4A3525]">${esc(msg)}</p>
+        <div class="grid grid-cols-2 gap-3"><button class="btn btn-soft text-lg py-3" onclick="_askDone(false)">아니요</button><button class="btn btn-main text-lg py-3" onclick="_askDone(true)">예</button></div></div>`);
+    });
+  }
   function openModal(html) { $("modal-box").innerHTML = html; $("modal").classList.remove("hidden"); }
   function closeModal() { Rec.discard(); $("modal").classList.add("hidden"); $("modal-box").innerHTML = ""; }
 
@@ -83,11 +91,27 @@
       r.onerror = (e) => { if (e.error === "not-allowed") toast("마이크 사용 권한을 허용해 주세요."); if (e.error !== "no-speech") this.stop(); };
       r.onend = () => { if (this.active) { try { r.start(); } catch { this.stop(); } } };
     },
-    supported() { return !!this.recognition; },
+    // Claude 아티팩트 미리보기 안에서는 브라우저 마이크가 막혀 있어 플랫폼 받아쓰기(dictation)를 씀
+    dict: null,
+    useDictation(d) {
+      this.dict = d;
+      d.onPartial(({ text }) => { const el = $(this.targetId); if (el && this.active) el.value = this.finalText + (text ? " " + text : ""); });
+      d.onFinal(({ text }) => { if (!text) return; this.finalText += (this.finalText ? " " : "") + text.trim(); const el = $(this.targetId); if (el) el.value = this.finalText; });
+      d.onState(({ state }) => { if (state === "idle" && this.active) { this.active = false; this.ui(false); } });
+    },
+    supported() { return !!(this.recognition || this.dict); },
     async toggle(targetId, btnId) {
       if (this.active && this.targetId === targetId) return this.stop();
       if (this.active) this.stop();
       if (this.targetId !== targetId) this.discard();
+      if (this.dict) {
+        window.speechSynthesis?.cancel();
+        this.targetId = targetId; this.btnId = btnId;
+        this.finalText = ($(targetId)?.value || "").trim();
+        this.active = true; this.ui(true);
+        this.dict.start().catch((e) => { this.active = false; this.ui(false); toast(String(e?.message || e).includes("not_granted") ? "받아쓰기 권한이 없어 글로 적어 주셔야 합니다." : "받아쓰기를 시작하지 못했습니다."); });
+        return;
+      }
       if (!this.recognition) { toast("말로 적기는 크롬(Chrome)이나 엣지(Edge)에서 됩니다. 글로 적어 주셔도 됩니다."); return; }
       window.speechSynthesis?.cancel();
       this.targetId = targetId; this.btnId = btnId;
@@ -110,7 +134,7 @@
     },
     stop() {
       this.active = false;
-      try { this.recognition?.stop(); } catch {}
+      try { this.dict ? this.dict.stop() : this.recognition?.stop(); } catch {}
       if (this.media && this.media.state === "recording") { this.media.pause(); this.seconds += (Date.now() - this.startedAt) / 1000; }
       this.ui(false);
     },
@@ -168,6 +192,7 @@
   // ---------------------------------------------------------------- 로그인
   async function start() {
     Rec.init();
+    try { window.claude?.use?.("dictation").then((d) => d && Rec.useDictation(d)).catch(() => {}); } catch {}
     if (!useSupabase) $("demo-badge").classList.remove("hidden");
     const { data } = await db.auth.getSession();
     if (data.session) return onLogin(data.session.user);
@@ -607,7 +632,7 @@
     if (S.tab === "photos") renderPhotos();
   }
   async function deletePhoto(photoId) {
-    if (!confirm("이 사진을 지울까요?")) return;
+    if (!(await ask("이 사진을 지울까요?"))) return openPhoto(photoId);
     await q(db.from("photos").delete().eq("id", photoId)); closeModal(); renderPhotos(); toast("사진을 지웠습니다.");
   }
 
@@ -819,7 +844,7 @@
     if (!file) return;
     const items = parseOldTxt(await file.text());
     if (!items.length) return toast("예전 구술 웹 형식의 기록을 찾지 못했습니다.");
-    if (!confirm(`기록 ${items.length}개를 이 책으로 가져올까요?`)) return;
+    if (!(await ask(`기록 ${items.length}개를 이 책으로 가져올까요?`))) return;
     await saveChapters(true);
     for (const it of items) {
       let ch = S.chapters.find((c) => c.title === it.chapter);
