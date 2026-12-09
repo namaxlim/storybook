@@ -17,7 +17,7 @@
 ## 화면
 | 탭 | 하는 일 | 쓰는 표 |
 |---|---|---|
-| 🎙️ 구술 | 질문 크게 보기·소리로 읽기, 말로 적기 + 목소리 녹음, 건너뛰기, 가족 질문 추가 | questions, stories |
+| 🎙️ 구술 | 질문 크게 보기·소리로 읽기, 말로 적기(목소리 녹음은 다음 단계), 건너뛰기, 가족 질문 추가 | questions, stories |
 | 📷 사진 | 사진 올리기(미리보기 자동 생성), 사진 속 어르신·위치·시기·장소, **사진에 대한 말씀 남기기**, 사진으로 질문 만들기 | photos, photo_people, stories(photo_id), questions(photo_id) |
 | 📚 모음 | 장별로 모인 이야기, 장별 목표 대비 개수, 이어 묻기, 전체 복사·txt 저장 | stories, questions |
 | ⚙️ 설정 | 책 정보·목표일, 장 구성·순서·최소 이야기 수, 어르신 추가, 가족 초대(주인), 예전 구술 웹 txt 가져오기 | books, chapters, people, book_people, book_members |
@@ -26,7 +26,7 @@
 - **사진 원본**: 구글 드라이브 연동 전까지 Supabase Storage(`photos` 버킷)에 보관 → `photos.storage_path` 칼럼 추가. `drive_file_id` 는 드라이브 연결 후 채움.
 - **사진 코멘트** = 설계도 검토사항 ②안 그대로, 어르신 말씀을 `stories.photo_id` 로 저장. 가족끼리 주고받는 메모용 표는 설계도에 없어 넣지 않음.
 - **구술 원본은 고칠 수 없음**: DB 트리거 + RLS 로 막음. 같은 질문에 다시 말씀하시면 새 기록으로 더해짐.
-- 목소리 녹음 파일은 `audio` 버킷, `stories.audio_file_id` 에 경로 저장(QR 은 3단계에서).
+- 목소리 녹음(책 QR용)은 받아쓰기와 마이크 충돌이 있어 v1 에서 뺌. DB 칼럼(audio_file_id)과 audio 버킷은 남겨 둠.
 - book_items·revisions·approvals·editions·blueprints 는 표와 권한만 만들어 두고 화면은 2~3단계에서.
 
 ## 시험

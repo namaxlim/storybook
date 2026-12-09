@@ -120,7 +120,7 @@
       const el = document.querySelector(`[data-rec-diag="${this.targetId}"]`);
       if (el) el.textContent = "상태: " + this.diagLog.join(" → ");
     },
-    async toggle(targetId, btnId) {
+    toggle(targetId, btnId) {
       if (this.active && this.targetId === targetId) return this.stop();
       if (this.active) this.stop();
       if (this.targetId !== targetId) this.discard();
@@ -143,20 +143,6 @@
       this.heard = false;
       clearTimeout(this._silenceTimer);
       this._silenceTimer = setTimeout(() => { if (this.active && !this.heard) toast(this.diagLog.includes("소리 들림") ? "말씀이 글로 바뀌지 않습니다. 조금 더 크고 또박또박 말씀해 주세요." : "마이크에 소리가 들어오지 않습니다. 노션·줌·카카오톡 등 다른 프로그램이 마이크를 쓰고 있으면 끄고 다시 눌러 주세요."); }, 9000);
-      if (keepVoice()) await this.startAudio();
-    },
-    async startAudio() {
-      try {
-        if (this.media && this.media.state === "paused") { this.media.resume(); this.startedAt = Date.now(); return; }
-        if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return;
-        this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (!this.active) { this.stream.getTracks().forEach((t) => t.stop()); return; }
-        this.chunks = []; this.seconds = 0;
-        this.media = new MediaRecorder(this.stream);
-        this.media.ondataavailable = (e) => e.data.size && this.chunks.push(e.data);
-        this.media.start(1000); this.startedAt = Date.now();
-        this.diag("목소리 녹음 시작");
-      } catch (e) { console.warn("목소리 녹음 불가(글로만 적음):", e); this.diag("목소리 녹음 불가: " + e.name); }
     },
     stop() {
       this.active = false;
@@ -186,12 +172,6 @@
       const st = document.querySelector(`[data-rec-status="${this.targetId}"]`); if (st) st.classList.toggle("hidden", !on);
     },
   };
-  const isPhone = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-  function keepVoice() {
-    let v = null; try { v = localStorage.getItem("storybook_keep_voice"); } catch {}
-    return v === null ? !isPhone : v === "1";
-  }
-  function setKeepVoice(on) { try { localStorage.setItem("storybook_keep_voice", on ? "1" : "0"); } catch {} toast(on ? "목소리 녹음을 켰습니다. 글자가 안 적히면 다시 꺼 주세요." : "목소리 녹음을 껐습니다. 말씀은 글로만 적습니다."); }
   async function uploadAudio(audio) {
     if (!audio) return { audio_file_id: null, audio_seconds: null };
     const ext = audio.type.includes("mp4") ? "m4a" : audio.type.includes("ogg") ? "ogg" : "webm";
@@ -212,7 +192,6 @@
         class="mt-4 w-full py-6 px-6 rounded-2xl bg-[#B91C1C] text-white font-black text-2xl sm:text-3xl shadow-lg flex items-center justify-center gap-3 transition">
         <span data-icon class="text-3xl sm:text-4xl">🎙️</span><span data-label>말씀 시작하기</span>
       </button>
-      ${window.top === window ? `<label class="mt-3 flex items-center justify-center gap-2 text-base text-[#6B5B4E]"><input type="checkbox" class="w-5 h-5" ${keepVoice() ? "checked" : ""} onchange="App.setKeepVoice(this.checked)"> 목소리도 녹음해 두기 (책 QR용)</label>` : ""}
       <p data-rec-diag="${targetId}" class="mt-2 text-sm text-[#8C6D53] text-center"></p>
       <p class="mt-2 text-base sm:text-lg text-[#6B5B4E] text-center">${Rec.supported() ? "버튼을 누르시고 말씀하신 뒤, 끝나면 한 번 더 눌러주세요." : "※ 말로 적기는 크롬·엣지 브라우저에서 됩니다. 글로 적어 주셔도 됩니다."}</p>`;
   }
@@ -902,7 +881,7 @@
 
   window.App = {
     goHome, openBook, createBook, setTab, pickPerson, pickPersonSilently, toggleFont, logout, sendLogin, closeModal,
-    mic: (t, b) => Rec.toggle(t, b), setKeepVoice, speakQ, saveAnswer, skipQ, prevQ, openAddQuestion, addQuestion, deleteQuestion, jumpToQ,
+    mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer, skipQ, prevQ, openAddQuestion, addQuestion, deleteQuestion, jumpToQ,
     uploadPhotos, openPhoto, savePhotoComment, savePhotoInfo, deletePhoto, followUp, copyAll, downloadTxt,
     saveBook, saveChapters, addChapter, moveChapter, addPerson, invite, importOld, _parseOldTxt: parseOldTxt,
   };
