@@ -142,6 +142,7 @@ const inPreview = window.top !== window;
     restartLater() {
       clearTimeout(this._restartT);
       if (document.hidden) return; // 화면이 꺼져 있으면 돌아왔을 때 다시 시작
+      if (!navigator.onLine) { const t = this.targetId; this.stop(); onMicStopped(t); toast("📴 인터넷이 끊겨 받아쓰기가 멈췄습니다. 적힌 말씀은 기기에 보관합니다. 연결되면 다시 눌러 주세요. (글로 적는 것은 계속 됩니다)"); return; }
       if (++this.restarts > 8) { this.stop(); onMicStopped(this.targetId); toast("받아쓰기가 여러 번 끊겼습니다. 적힌 말씀은 임시저장되어 있으니 [말씀 시작하기]를 다시 눌러 주세요."); return; }
       this._restartT = setTimeout(() => { if (!this.active) return; try { this.recognition.start(); } catch { this.restartLater(); } }, Math.min(300 * this.restarts, 3000));
     },
@@ -173,6 +174,7 @@ const inPreview = window.top !== window;
         return;
       }
       if (window.top !== window && window.claude && !this.dict) { toast("받아쓰기를 준비하는 중입니다. 몇 초 뒤 다시 눌러 주세요."); return; }
+      if (!navigator.onLine) { toast("📴 인터넷이 끊겨 있어 말로 적기가 되지 않습니다. 글로 적어 주시면 기기에 보관했다가 연결되면 올립니다."); return; }
       if (!this.recognition) { toast("말로 적기는 크롬(Chrome)이나 엣지(Edge)에서 됩니다. 글로 적어 주셔도 됩니다."); return; }
       window.speechSynthesis?.cancel();
       this.targetId = targetId; this.btnId = btnId;
@@ -290,6 +292,67 @@ const inPreview = window.top !== window;
   window.addEventListener("pagehide", () => Draft.flushAll());
   let draftInputT = null;
   function draftInput(t) { clearTimeout(draftInputT); draftInputT = setTimeout(() => Draft.save(t), 800); }
+  // 보낼 말씀 대기열: 말씀은 먼저 기기(localStorage)에 넣고 서버로 올림. 인터넷이 끊겨 있으면 기기에 두었다가
+  // 다시 연결되는 순간(online 이벤트·30초마다·책 열 때) 자동으로 올림. 말씀 id 를 기기에서 정해 두 번 올라가지 않음.
+  const Outbox = {
+    KEY: "storybook_outbox",
+    all() { try { return JSON.parse(localStorage.getItem(this.KEY) || "[]"); } catch { return []; } },
+    set(list) { try { localStorage.setItem(this.KEY, JSON.stringify(list)); } catch {} this.badge(); },
+    add(item) { const l = this.all(); l.push(item); this.set(l); },
+    pendingFor(qid, photoId) { return this.all().filter((x) => x.row && (qid ? x.row.question_id === qid : x.row.photo_id === photoId) && x.userId === S.user?.id).map((x) => x.row); },
+    busy: false, lastErr: "",
+    isNetErr(e) { return !navigator.onLine || /fetch|network|load failed|timeout|offline/i.test(String(e?.message || e)); },
+    // 올리기. 결과: "sent" 다 올림 / "queued" 기기에 남음
+    async flush() {
+      if (this.busy) { await new Promise((r) => setTimeout(r, 300)); return this.all().length ? "queued" : "sent"; }
+      if (!S.user || !this.all().length) return "sent";
+      if (!navigator.onLine) { this.badge(); return "queued"; }
+      this.busy = true; this.badge();
+      let sentAny = 0;
+      try {
+        for (const item of this.all()) {
+          if (item.userId !== S.user.id) continue; // 다른 계정이 남긴 것은 그 계정이 로그인했을 때 올림
+          const { error } = await db.from("stories").insert(item.row);
+          if (error && !(error.code === "23505" || /duplicate/i.test(error.message))) {
+            this.lastErr = error.message; console.warn("말씀 올리기 실패:", error.message);
+            if (this.isNetErr(error)) break; else continue;
+          }
+          if (item.markQ) {
+            const cq = S.questions.find((x) => x.id === item.markQ);
+            if (cq && cq.status !== "answered") await markQ(cq, "answered").catch(() => {});
+          }
+          this.set(this.all().filter((x) => x.row.id !== item.row.id)); sentAny++;
+        }
+      } finally { this.busy = false; this.badge(); }
+      if (sentAny && this.wasQueued) { this.wasQueued = false; toast(`✓ 기기에 보관했던 말씀 ${sentAny}개를 올렸습니다.`); if (S.tab === "interview") renderInterview(); else if (S.tab === "archive") renderArchive(); }
+      return this.all().some((x) => x.userId === S.user.id) ? "queued" : "sent";
+    },
+    badge() {
+      let b = document.getElementById("net-badge");
+      if (!b) { b = document.createElement("div"); b.id = "net-badge"; b.className = "fixed top-2 right-2 z-[55] px-3 py-1.5 rounded-xl text-sm font-bold shadow"; document.body.appendChild(b); }
+      const n = this.all().filter((x) => !S.user || x.userId === S.user.id).length;
+      const off = !navigator.onLine;
+      if (!off && !n) { b.classList.add("hidden"); return; }
+      b.classList.remove("hidden");
+      b.style.background = off ? "#7F1D1D" : "#1E3A8A"; b.style.color = "#fff";
+      b.textContent = off ? `📴 인터넷 끊김${n ? ` · 기기에 보관 ${n}개` : ""}` : this.busy ? `⏫ 올리는 중 ${n}개` : `⏳ 올릴 말씀 ${n}개`;
+    },
+  };
+  window.addEventListener("online", () => { Outbox.badge(); Outbox.flush(); });
+  window.addEventListener("offline", () => Outbox.badge());
+  setInterval(() => { if (Outbox.all().length) Outbox.flush(); }, 30000);
+  // 말씀 한 건 저장 (대기열 거쳐서). 반환: "sent" | "queued"
+  async function saveStoryRow(row, markQid) {
+    row = { id: uuid(), told_at: new Date().toISOString(), recorded_by: S.user.id, audio_file_id: null, audio_seconds: null, ...row };
+    Outbox.add({ row, markQ: markQid || null, userId: S.user.id, at: Date.now() });
+    const r = await Outbox.flush();
+    if (r === "queued" && Outbox.all().some((x) => x.row.id === row.id)) {
+      Outbox.wasQueued = true;
+      toast(navigator.onLine ? "지금 서버에 올리지 못해 기기에 보관했습니다. 자동으로 다시 올립니다." : "📴 인터넷이 끊겨 기기에 보관했습니다. 연결되면 자동으로 올립니다.");
+      return "queued";
+    }
+    return "sent";
+  }
   async function uploadAudio(audio) {
     if (!audio) return { audio_file_id: null, audio_seconds: null };
     const ext = audio.type.includes("mp4") ? "m4a" : audio.type.includes("ogg") ? "ogg" : "webm";
@@ -441,7 +504,7 @@ const inPreview = window.top !== window;
     S.elderPreview = null;
     await loadBookData();
     if (S.book.my_role === "elder") { S.personId = S.book.elder_person_id; if (!savedFont()) setFont("l"); }
-    S.qIndex = 0;
+    S.qIndex = 0; Outbox.flush();
     // 저장 못 한 말씀이 있으면 그 질문으로 바로 감
     const dq = await Draft.findQuestion();
     if (dq) { const i = visibleQuestions().findIndex((x) => x.id === dq); if (i >= 0) { S.qIndex = i; setTimeout(() => toast("저장하지 않은 말씀이 있어 그 질문을 열었습니다."), 300); } }
@@ -601,7 +664,10 @@ const inPreview = window.top !== window;
     if (S.qIndex >= list.length) S.qIndex = list.length - 1;
     const cq = list[S.qIndex];
     const ch = S.chapters.find((c) => c.id === cq.chapter_id);
-    const prev = (await q(db.from("stories").select("*").eq("question_id", cq.id).order("told_at"))).filter((x) => !isHidden(x));
+    let prev = [];
+    try { prev = (await q(db.from("stories").select("*").eq("question_id", cq.id).order("told_at"))).filter((x) => !isHidden(x)); } catch {}
+    const sentIds = new Set(prev.map((x) => x.id));
+    prev = [...prev, ...Outbox.pendingFor(cq.id).filter((x) => !sentIds.has(x.id)).map((x) => ({ ...x, _pending: true }))];
     if (S.prevQid !== cq.id) { S.prevQid = cq.id; S.prevOpen = false; }
     Draft.ctx["answer-input"] = cq.id;
     if (cq.status === "pending" && canTell()) markQ(cq, "asked").catch(() => {});
@@ -648,7 +714,7 @@ const inPreview = window.top !== window;
       </section>
       ${prev.length ? `<section id="prev-box" class="card p-5 !border-[#C9DDCF] prev-box${S.prevOpen ? " open" : ""}">
         <div class="font-bold text-[#1E6B43] mb-2">📝 전에 하신 말씀 (${prev.length})${prev.length > 1 ? ` <span class="text-sm font-normal text-[#6B5B4E]">· 최근 말씀부터</span>` : ""}</div>
-        ${prev.slice().reverse().map((s, i) => `<div class="prev-item${i ? " prev-more" : ""} bg-[#F4FAF6] p-3 rounded-xl mb-2"><p class="prev-text text-lg whitespace-pre-wrap">${esc(shownText(s))}</p><div class="text-sm text-[#6B5B4E] mt-1">${fmtDate(s.told_at)}${isEdited(s) ? " · ✏️ 다듬음" : ""} ${storyTools(s)}</div></div>`).join("")}
+        ${prev.slice().reverse().map((s, i) => `<div class="prev-item${i ? " prev-more" : ""} bg-[#F4FAF6] p-3 rounded-xl mb-2"><p class="prev-text text-lg whitespace-pre-wrap">${esc(shownText(s))}</p><div class="text-sm text-[#6B5B4E] mt-1">${fmtDate(s.told_at)}${s._pending ? " · ⏳ 기기에 보관 중 (연결되면 올라감)" : `${isEdited(s) ? " · ✏️ 다듬음" : ""} ${storyTools(s)}`}</div></div>`).join("")}
         <button onclick="App.togglePrev()" class="btn btn-soft w-full py-3 mt-1" id="prev-toggle">${S.prevOpen ? "▲ 접기" : `▼ 전체 보기${prev.length > 1 ? ` (${prev.length}개)` : ""}`}</button>
         <p class="text-sm text-[#6B5B4E] mt-2">더 하실 말씀이 있으면 위에서 [말씀 시작하기]로 남기시면 새 기록으로 더해집니다. (원본은 고치지 않습니다)</p>
       </section>` : ""}
@@ -678,16 +744,10 @@ const inPreview = window.top !== window;
     Draft.put(snap.key, el.value);
     el.value = ""; Rec.finalText = "";
     const run = async () => {
-      try {
-        await q(db.from("stories").insert({
-          person_id: snap.personId, question_id: snap.cq.id, photo_id: snap.cq.photo_id || null, transcript: snap.text,
-          period_text: snap.period, place_text: snap.place, told_at: new Date().toISOString(), recorded_by: S.user.id,
-          audio_file_id: null, audio_seconds: null,
-        }), "자동 저장 실패");
-      } catch (e) { Draft.put(snap.key, snap.text); const cur = $("answer-input"); if (cur && Draft.ctx["answer-input"] === snap.cq.id && !cur.value.trim()) cur.value = snap.text; return false; }
-      Draft.drop(snap.key);
-      if (snap.cq.status !== "answered") await markQ(snap.cq, "answered").catch(() => {});
-      toast(`✓ ${honor(curPerson())}의 말씀을 자동으로 저장했습니다.`);
+      const r = await saveStoryRow({ person_id: snap.personId, question_id: snap.cq.id, photo_id: snap.cq.photo_id || null, transcript: snap.text,
+        period_text: snap.period, place_text: snap.place }, snap.cq.id);
+      Draft.drop(snap.key); // 대기열(기기)에 들어갔으므로 임시보관은 지움
+      if (r === "sent") toast(`✓ ${honor(curPerson())}의 말씀을 자동으로 저장했습니다.`);
       return true;
     };
     return (saveChain = saveChain.then(run, run));
@@ -918,11 +978,10 @@ const inPreview = window.top !== window;
   async function savePhotoComment(photoId) {
     const text = $("photo-comment").value.trim();
     if (!text) return toast("말씀 내용을 적거나 [말씀 시작하기]를 눌러 주세요.");
-    const audio = await Rec.finish("photo-comment");
-    const a = await uploadAudio(audio);
-    await q(db.from("stories").insert({ person_id: S.personId, photo_id: photoId, transcript: text, told_at: new Date().toISOString(), recorded_by: S.user.id, ...a }), "저장 실패");
+    Rec.discard(); $("photo-comment").value = "";
+    const r = await saveStoryRow({ person_id: S.personId, photo_id: photoId, transcript: text });
     Draft.clear("photo-comment");
-    toast("사진 이야기가 저장되었습니다!");
+    if (r === "sent") toast("사진 이야기가 저장되었습니다!");
     openPhoto(photoId); if (S.tab === "photos") renderPhotos();
   }
   async function savePhotoInfo(photoId) {
