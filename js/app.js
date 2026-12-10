@@ -349,6 +349,47 @@ const inPreview = window.top !== window;
     const qs = await q(db.from("questions").select("*").eq("book_id", S.book.id).order("sort_order").order("created_at"));
     const chOrder = (cid) => { const i = S.chapters.findIndex((c) => c.id === cid); return i < 0 ? 999 : i; };
     S.questions = qs.sort((a, b) => chOrder(a.chapter_id) - chOrder(b.chapter_id) || a.sort_order - b.sort_order);
+    // 말씀별 장 지정(이 책에서만). 없으면 질문의 장을 따름
+    S.storyCh = {};
+    if (!isElder()) (await q(db.from("story_chapters").select("*").eq("book_id", S.book.id))).forEach((r) => (S.storyCh[r.story_id] = r.chapter_id));
+  }
+  // 이 책에서 이 말씀이 들어가는 장 id (null = 장 미정). 우선순위: 말씀별 지정 → 질문의 장
+  function storyChapter(st) {
+    if (st.id in (S.storyCh || {})) return S.storyCh[st.id];
+    return S.questions.find((x) => x.id === st.question_id)?.chapter_id || null;
+  }
+  async function moveStory(storyId, chapterId) {
+    chapterId = chapterId || null;
+    await q(db.from("story_chapters").delete().eq("book_id", S.book.id).eq("story_id", storyId));
+    await q(db.from("story_chapters").insert({ book_id: S.book.id, story_id: storyId, chapter_id: chapterId }), "옮기기 실패");
+    S.storyCh[storyId] = chapterId;
+    toast(chapterId ? "말씀을 옮겼습니다." : "말씀을 '장 미정'으로 옮겼습니다.");
+    renderArchive();
+  }
+  async function moveQuestion(qid, chapterId) {
+    await q(db.from("questions").update({ chapter_id: chapterId || null }).eq("id", qid), "옮기기 실패");
+    await loadBookData();
+    toast(chapterId ? "질문을 다른 장으로 옮겼습니다. 이 질문의 말씀도 함께 옮겨집니다." : "질문을 '장 미정'으로 옮겼습니다.");
+    S.qIndex = Math.max(0, visibleQuestions().findIndex((x) => x.id === qid));
+    renderInterview();
+  }
+  async function deleteChapter(cid) {
+    const c = S.chapters.find((x) => x.id === cid); if (!c) return;
+    const nq = S.questions.filter((x) => x.chapter_id === cid).length;
+    if (!(await ask(`'${c.title}' 장을 지울까요? 이 장의 질문 ${nq}개와 그 말씀은 지워지지 않고 '장 미정'으로 옮겨집니다.`))) return;
+    await saveChapters(true);
+    await q(db.from("questions").update({ chapter_id: null }).eq("chapter_id", cid));
+    await q(db.from("story_chapters").update({ chapter_id: null }).eq("chapter_id", cid));
+    await q(db.from("chapters").delete().eq("id", cid), "장 지우기 실패");
+    await loadBookData();
+    const rest = S.chapters.filter((x) => x.id !== cid);
+    for (let k = 0; k < rest.length; k++) if (rest[k].sort_order !== k + 1) await q(db.from("chapters").update({ sort_order: k + 1 }).eq("id", rest[k].id));
+    await loadBookData(); renderSettings(); toast("장을 지웠습니다. 질문과 말씀은 '장 미정'에 있습니다.");
+  }
+  function chapterSelect(selected, onchange, label = "장") {
+    return `<label class="inline-flex items-center gap-1 text-sm font-bold text-[#6B5B4E]">📂 ${label}
+      <select onchange="${onchange}" class="field !w-auto !py-1 !text-sm">${S.chapters.map((c, i) => `<option value="${c.id}" ${c.id === selected ? "selected" : ""}>제${i + 1}장. ${esc(c.title)}</option>`).join("")}
+        <option value="" ${!selected ? "selected" : ""}>📥 장 미정</option></select></label>`;
   }
   const isElder = () => S.book?.my_role === "elder" || !!S.elderPreview;
   const canEdit = () => !S.elderPreview && ["owner", "editor"].includes(S.book?.my_role);
@@ -425,6 +466,7 @@ const inPreview = window.top !== window;
         </div>
         ${photo ? `<img data-bucket="photos" data-path="${esc(photo.storage_path || photo.thumbnail_path)}" class="w-full max-h-[50vh] object-contain rounded-2xl bg-[#F3ECE0] mb-4" alt="">` : ""}
         <p id="q-text" class="q-text serif font-bold text-[#1F1916] tracking-tight">${esc(fill(cq.text))}</p>
+        ${canEdit() ? `<div class="mt-3">${chapterSelect(cq.chapter_id, `App.moveQuestion('${cq.id}', this.value)`, "이 질문의 장 (말씀도 함께 옮김)")}</div>` : ""}
       </section>
       ${prev.length ? `<section class="card p-5 !border-[#C9DDCF]">
         <div class="font-bold text-[#1E6B43] mb-2">📝 전에 하신 말씀 (${prev.length})</div>
@@ -719,10 +761,10 @@ const inPreview = window.top !== window;
   function groupStories(stories) {
     const qMap = Object.fromEntries(S.questions.map((x) => [x.id, x]));
     const groups = S.chapters.map((c, i) => ({ title: `제${i + 1}장. ${c.title}`, chapter: c, items: [] }));
-    const photoG = { title: "📷 사진 이야기", items: [] }, etc = { title: "그 밖의 이야기", items: [] };
+    const photoG = { title: "📷 사진 이야기 (장 미정)", items: [] }, etc = { title: "📥 장 미정 (나중에 분류)", items: [] };
     for (const s of stories) {
-      const qq = qMap[s.question_id];
-      const g = qq?.chapter_id ? groups.find((x) => x.chapter.id === qq.chapter_id) : null;
+      const qq = qMap[s.question_id], cid = storyChapter(s);
+      const g = cid ? groups.find((x) => x.chapter.id === cid) : null;
       (g || (s.photo_id ? photoG : etc)).items.push({ s, q: qq });
     }
     return [...groups, photoG, etc].filter((g) => g.items.length || g.chapter);
@@ -751,7 +793,7 @@ const inPreview = window.top !== window;
             <p class="mt-2 whitespace-pre-wrap leading-relaxed bg-[#FAF6F0] p-3.5 rounded-xl text-lg">${esc(s.transcript)}</p>
             ${[s.period_text, s.place_text].some(Boolean) ? `<div class="text-sm text-[#6B5B4E] mt-1">🕰️ ${esc([s.period_text, s.place_text].filter(Boolean).join(" · "))}</div>` : ""}
             ${s.audio_file_id ? `<audio controls preload="none" data-bucket="audio" data-path="${esc(s.audio_file_id)}" class="w-full mt-2"></audio>` : ""}
-            ${canEdit() ? `<button onclick="App.followUp('${s.id}')" class="mt-2 text-[#92400E] font-bold underline">↪️ 이어서 여쭙기</button>` : ""}
+            ${canEdit() ? `<div class="mt-2 flex flex-wrap items-center gap-3">${chapterSelect(storyChapter(s), `App.moveStory('${s.id}', this.value)`, "이 말씀의 장")}<button onclick="App.followUp('${s.id}')" class="text-[#92400E] font-bold underline">↪️ 이어서 여쭙기</button></div>` : ""}
           </div>`).join("") || `<p class="text-[#6B5B4E]">아직 없습니다.</p>`}
         </section>`;
       }).join("")}`;
@@ -917,7 +959,7 @@ const inPreview = window.top !== window;
     const members = await q(db.from("book_members").select("*").eq("book_id", b.id));
     const names = await nameMap(members.map((m) => m.profile_id));
     const stories = await bookStories();
-    const perCh = (cid) => stories.filter((s) => S.questions.find((x) => x.id === s.question_id)?.chapter_id === cid).length;
+    const perCh = (cid) => stories.filter((s) => storyChapter(s) === cid).length;
     $("view").innerHTML = `
       <section class="card p-6 space-y-3">
         <h3 class="text-xl font-bold text-[#4A3525]">📘 책 정보</h3>
@@ -939,7 +981,7 @@ const inPreview = window.top !== window;
           <input ${ed} class="field flex-1 min-w-[10rem] !py-2" value="${esc(c.title)}" data-ch-title="${c.id}">
           <label class="text-sm">최소 이야기 <input ${ed} type="number" min="1" class="field !w-20 !py-2" value="${c.min_stories}" data-ch-min="${c.id}"></label>
           <span class="text-sm font-bold ${perCh(c.id) >= c.min_stories ? "text-[#1E6B43]" : "text-[#B45309]"}">${perCh(c.id)}개 모임</span>
-          ${canEdit() ? `<button class="btn btn-soft !py-1" onclick="App.moveChapter('${c.id}',-1)">▲</button><button class="btn btn-soft !py-1" onclick="App.moveChapter('${c.id}',1)">▼</button>` : ""}
+          ${canEdit() ? `<button class="btn btn-soft !py-1" onclick="App.moveChapter('${c.id}',-1)">▲</button><button class="btn btn-soft !py-1" onclick="App.moveChapter('${c.id}',1)">▼</button><button class="btn !py-1 bg-red-50 text-red-700 border border-red-200" onclick="App.deleteChapter('${c.id}')">지우기</button>` : ""}
         </div>`).join("")}
         ${canEdit() ? `<div class="flex gap-2 flex-wrap"><input id="new-ch" class="field flex-1" placeholder="새 장 제목"><button class="btn btn-amber" onclick="App.addChapter()">＋ 장 추가</button><button class="btn btn-brown" onclick="App.saveChapters()">장 저장</button></div>` : ""}
       </section>
@@ -1066,6 +1108,7 @@ const inPreview = window.top !== window;
 
 
   window.App = {
+    moveStory: once("moveStory", moveStory), moveQuestion: once("moveQuestion", moveQuestion), deleteChapter: once("deleteChapter", deleteChapter),
     goHome, openBook, createBook: once("createBook", createBook), setTab, pickPerson, pickPersonSilently, setFont, logout, sendLogin, closeModal,
     mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
     uploadPhotos: once("uploadPhotos", uploadPhotos), openPhoto, savePhotoComment: once("savePhotoComment", savePhotoComment), savePhotoInfo: once("savePhotoInfo", savePhotoInfo), deletePhoto, followUp, copyAll, downloadTxt,

@@ -53,4 +53,12 @@ select count(*)=0 as elder_cannot_edit_question from questions where text='hack'
 do $$ begin insert into stories(person_id,transcript,recorded_by) values ('20000000-0000-0000-0000-000000000002','남 대신', auth.uid()); raise exception 'should fail'; exception when others then if sqlerrm='should fail' then raise; end if; raise notice 'elder other-person story blocked'; end $$;
 set request.jwt.claim.sub = 'bbbbbbbb-0000-0000-0000-000000000002';
 do $$ begin perform set_elder_login('20000000-0000-0000-0000-000000000001','a@x.kr'); raise exception 'should fail'; exception when others then if sqlerrm='should fail' then raise; end if; raise notice 'family email as elder blocked: %', sqlerrm; end $$;
+
+-- 말씀별 장 지정: 주인은 가능, 남은 불가
+set request.jwt.claim.sub = 'aaaaaaaa-0000-0000-0000-000000000001';
+insert into story_chapters(book_id, story_id, chapter_id) select '10000000-0000-0000-0000-000000000001', id, null from stories limit 1;
+select count(*)=1 as owner_story_chapter_ok from story_chapters;
+set request.jwt.claim.sub = 'cccccccc-0000-0000-0000-000000000003';
+do $$ begin insert into story_chapters(book_id, story_id) select '10000000-0000-0000-0000-000000000001', id from stories limit 1; exception when others then raise notice 'C story_chapters blocked'; end $$;
+select count(*)=0 as c_sees_none from story_chapters;
 select 'ALL RLS TESTS PASSED' as result;
