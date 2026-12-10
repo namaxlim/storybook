@@ -5,16 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>이야기책 - 구술 인터뷰</title>
   <meta name="claude:search" content="어르신 구술 인터뷰와 사진 이야기를 모으는 가족 자서전 웹앱입니다. 질문을 큰 글씨로 보여 주고 말씀을 받아 적어 장별로 모으며, 옛 사진을 올려 사진마다 말씀을 남길 수 있습니다. 따뜻한 베이지 톤의 큰 버튼 화면으로, 회고록·자서전 만들기 도구에 가깝습니다.">
-  <link rel="stylesheet" href="css/tailwind.css?v=9">
+  <link rel="stylesheet" href="css/tailwind.css?v=10">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@500;700&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
   <style>
     body { font-family: 'Noto Sans KR', sans-serif; background-color: #FBF8F1; color: #2C241E; word-break: keep-all; }
     .serif { font-family: 'Noto Serif KR', serif; }
-    .font-scale-normal .q-text { font-size: 1.55rem; line-height: 1.65; }
-    .font-scale-large  .q-text { font-size: 1.95rem; line-height: 1.7; }
-    .font-scale-normal .a-text { font-size: 1.35rem; line-height: 1.7; }
-    .font-scale-large  .a-text { font-size: 1.7rem;  line-height: 1.75; }
+    /* 글자 크기 4단계: html 글자 크기를 바꾸면 화면 전체(rem 단위)가 함께 커지고 작아짐 */
+    html { font-size: 16px; }
+    html[data-font="s"] { font-size: 13px; } html[data-font="m"] { font-size: 16px; }
+    html[data-font="l"] { font-size: 19px; } html[data-font="xl"] { font-size: 22px; }
+    .q-text { font-size: 1.75rem; line-height: 1.65; }
+    .a-text { font-size: 1.5rem; line-height: 1.7; }
     .pulse-ring { animation: pulse-ring 1.6s cubic-bezier(0.24, 0, 0.38, 1) infinite; }
     @keyframes pulse-ring {
       0% { transform: scale(0.96); box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.65); }
@@ -33,7 +35,7 @@
     .card { background:#fff; border:2px solid #E2D5C3; border-radius:1.5rem; box-shadow:0 2px 6px rgba(0,0,0,.05); }
   </style>
 </head>
-<body class="font-scale-large min-h-screen flex flex-col">
+<body class="min-h-screen flex flex-col">
 
   <header class="bg-[#F3ECE0] border-b-2 border-[#E2D5C3] px-4 py-3 sticky top-0 z-20 shadow-sm">
     <div class="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2">
@@ -43,7 +45,10 @@
       </button>
       <div class="flex flex-wrap items-center gap-2">
         <span id="demo-badge" class="hidden px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#92400E] text-xs font-bold border border-[#F59E0B]">체험 모드 · 이 기기에만 저장</span>
-        <button id="btn-font-toggle" onclick="App.toggleFont()" class="btn bg-white border-2 border-[#C8B69E] text-[#4A3525] text-sm">🔍 글자 보통으로</button>
+        <label class="flex items-center gap-1 text-sm font-bold text-[#4A3525]">🔍 글자
+          <select id="font-select" onchange="App.setFont(this.value)" class="btn bg-white border-2 border-[#C8B69E] text-[#4A3525] text-sm !py-1.5">
+            <option value="s">작게</option><option value="m">보통</option><option value="l">크게</option><option value="xl">아주 크게</option>
+          </select></label>
         <button id="btn-logout" onclick="App.logout()" class="hidden btn btn-soft text-sm">나가기</button>
       </div>
     </div>
@@ -63,8 +68,8 @@
 
   <div id="toast" class="hidden fixed bottom-8 left-1/2 -translate-x-1/2 bg-[#2C241E] text-white px-6 py-4 rounded-2xl text-xl font-bold shadow-2xl z-[60] text-center max-w-[90vw]"></div>
 
-  <script src="js/config.js?v=9"></script>
-  <script src="js/localdb.js?v=9"></script>
-  <script src="js/app.js?v=9"></script>
+  <script src="js/config.js?v=10"></script>
+  <script src="js/localdb.js?v=10"></script>
+  <script src="js/app.js?v=10"></script>
 </body>
 </html>

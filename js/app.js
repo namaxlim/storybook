@@ -221,6 +221,7 @@ const inPreview = window.top !== window;
   // ---------------------------------------------------------------- 로그인
   async function start() {
     Rec.init();
+    setFont(savedFont() || "m");
     try { window.claude?.use?.("dictation").then((d) => d && Rec.useDictation(d)).catch(() => {}); } catch {}
     if (!useSupabase) $("demo-badge").classList.remove("hidden");
     const { data } = await db.auth.getSession();
@@ -338,7 +339,7 @@ const inPreview = window.top !== window;
     $("hdr-title").textContent = S.book.title;
     S.elderPreview = null;
     await loadBookData();
-    if (S.book.my_role === "elder") { S.personId = S.book.elder_person_id; S.largeFont || toggleFont(); }
+    if (S.book.my_role === "elder") { S.personId = S.book.elder_person_id; if (!savedFont()) setFont("l"); }
     S.qIndex = 0; setTab(S.tab || "interview");
   }
   async function loadBookData() {
@@ -408,7 +409,10 @@ const inPreview = window.top !== window;
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2 flex-wrap">
           <span class="px-3 py-2 rounded-xl bg-[#4A3525] text-white font-bold">${S.qIndex + 1} / ${list.length}</span>
-          <span class="px-4 py-2 rounded-xl bg-[#EFE4D4] text-[#5C4033] font-bold text-lg border border-[#D8C7B0]">${esc(ch ? `제${S.chapters.indexOf(ch) + 1}장. ${ch.title}` : "장 미정")}</span>
+          <select onchange="App.jumpToChapter(this.value)" aria-label="장 고르기" class="px-3 py-2 rounded-xl bg-[#EFE4D4] text-[#5C4033] font-bold text-lg border border-[#D8C7B0] max-w-full">
+            ${S.chapters.map((c, i) => { const n = list.filter((x) => x.chapter_id === c.id).length; return n ? `<option value="${c.id}" ${ch && c.id === ch.id ? "selected" : ""}>제${i + 1}장. ${esc(c.title)} (${n})</option>` : ""; }).join("")}
+            ${list.some((x) => !x.chapter_id) ? `<option value="" ${!ch ? "selected" : ""}>장 미정 (${list.filter((x) => !x.chapter_id).length})</option>` : ""}
+          </select>
         </div>
         <button onclick="App.speakQ()" class="btn btn-amber text-lg">🔊 질문 다시 듣기</button>
       </div>
@@ -471,6 +475,13 @@ const inPreview = window.top !== window;
     // 건너뛴 질문은 맨 뒤로 가므로 같은 자리에 다음 질문이 옴
     S.qIndex = Math.min(moved ? S.qIndex : S.qIndex + 1, visibleQuestions().length - 1);
     renderInterview();
+  }
+  // 장을 고르면 그 장에서 아직 답하지 않은 첫 질문으로 (모두 답했으면 그 장 첫 질문)
+  function jumpToChapter(cid) {
+    Rec.discard();
+    const list = visibleQuestions(), inCh = list.filter((x) => (x.chapter_id || "") === cid);
+    const target = inCh.find((x) => x.status !== "answered") || inCh[0];
+    if (target) { S.qIndex = list.indexOf(target); renderInterview(); }
   }
   function prevQ() { Rec.discard(); if (S.qIndex > 0) { S.qIndex--; renderInterview(); } else toast("첫 번째 질문입니다."); }
 
@@ -1047,15 +1058,18 @@ const inPreview = window.top !== window;
   }
 
   // ---------------------------------------------------------------- 글자 크기
-  function toggleFont() {
-    S.largeFont = !S.largeFont;
-    document.body.classList.toggle("font-scale-large", S.largeFont); document.body.classList.toggle("font-scale-normal", !S.largeFont);
-    $("btn-font-toggle").textContent = S.largeFont ? "🔍 글자 보통으로" : "🔍 글자 더 크게";
+  function setFont(v) {
+    if (!["s", "m", "l", "xl"].includes(v)) v = "m";
+    document.documentElement.dataset.font = v;
+    try { localStorage.setItem("storybook_font", v); } catch {}
+    const sel = $("font-select"); if (sel) sel.value = v;
   }
+  function savedFont() { try { return localStorage.getItem("storybook_font"); } catch { return null; } }
+
 
   window.App = {
-    goHome, openBook, createBook: once("createBook", createBook), setTab, pickPerson, pickPersonSilently, toggleFont, logout, sendLogin, closeModal,
-    mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
+    goHome, openBook, createBook: once("createBook", createBook), setTab, pickPerson, pickPersonSilently, setFont, logout, sendLogin, closeModal,
+    mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
     uploadPhotos: once("uploadPhotos", uploadPhotos), openPhoto, savePhotoComment: once("savePhotoComment", savePhotoComment), savePhotoInfo: once("savePhotoInfo", savePhotoInfo), deletePhoto, followUp, copyAll, downloadTxt,
     saveBook, saveChapters, setElderLogin, startElderPreview, endElderPreview, addChapter: once("addChapter", addChapter), moveChapter, addPerson: once("addPerson", addPerson), invite: once("invite", invite), importOld: once("importOld", importOld), _parseOldTxt: parseOldTxt,
     openAi, _showRun: showRun, saveBlueprint: once("saveBlueprint", saveBlueprint), startAi: once("startAi", startAi), addAiQuestion,
