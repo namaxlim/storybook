@@ -506,7 +506,7 @@ const inPreview = window.top !== window;
         <div class="flex items-center gap-2 flex-wrap">
           <span class="px-3 py-2 rounded-xl bg-[#4A3525] text-white font-bold">${S.qIndex + 1} / ${list.length}</span>
           <select onchange="App.jumpToChapter(this.value)" aria-label="장 고르기" class="px-3 py-2 rounded-xl bg-[#EFE4D4] text-[#5C4033] font-bold text-lg border border-[#D8C7B0] max-w-full">
-            ${S.chapters.map((c, i) => { const n = list.filter((x) => x.chapter_id === c.id).length; return n ? `<option value="${c.id}" ${ch && c.id === ch.id ? "selected" : ""}>제${i + 1}장. ${esc(c.title)} (${n})</option>` : ""; }).join("")}
+            ${S.chapters.map((c, i) => { const n = list.filter((x) => x.chapter_id === c.id).length; return `<option value="${c.id}" ${ch && c.id === ch.id ? "selected" : ""}>제${i + 1}장. ${esc(c.title)} (${n || "질문 없음"})</option>`; }).join("")}
             ${list.some((x) => !x.chapter_id) ? `<option value="" ${!ch ? "selected" : ""}>장 미정 (${list.filter((x) => !x.chapter_id).length})</option>` : ""}
           </select>
         </div>
@@ -586,7 +586,10 @@ const inPreview = window.top !== window;
     Rec.discard();
     const list = visibleQuestions(), inCh = list.filter((x) => (x.chapter_id || "") === cid);
     const target = inCh.find((x) => x.status !== "answered") || inCh[0];
-    if (target) { S.qIndex = list.indexOf(target); renderInterview(); }
+    if (target) { S.qIndex = list.indexOf(target); renderInterview(); return; }
+    renderInterview();
+    if (canEdit()) { toast("이 장에는 아직 질문이 없습니다. 질문을 넣어 주세요."); openAddQuestion({ chapterId: cid || null }); }
+    else toast("이 장에는 아직 질문이 없습니다.");
   }
   function prevQ() { Rec.discard(); if (S.qIndex > 0) { S.qIndex--; renderInterview(); } else toast("첫 번째 질문입니다."); }
 
@@ -1071,8 +1074,8 @@ const inPreview = window.top !== window;
         <h3 class="text-xl font-bold text-[#4A3525]">📑 장 구성</h3>
         ${S.chapters.map((c, i) => `<div class="flex flex-wrap items-center gap-2 bg-[#FAF6F0] p-3 rounded-xl">
           <span class="font-bold w-14">제${i + 1}장</span>
-          <input ${ed} class="field flex-1 min-w-[10rem] !py-2" value="${esc(c.title)}" data-ch-title="${c.id}">
-          <label class="text-sm">최소 이야기 <input ${ed} type="number" min="1" class="field !w-20 !py-2" value="${c.min_stories}" data-ch-min="${c.id}"></label>
+          <input ${ed} class="field flex-1 min-w-[10rem] !py-2" value="${esc(c.title)}" data-ch-title="${c.id}" onchange="App.saveChapters(true)">
+          <label class="text-sm">최소 이야기 <input ${ed} type="number" min="1" class="field !w-20 !py-2" value="${c.min_stories}" data-ch-min="${c.id}" onchange="App.saveChapters(true)"></label>
           <span class="text-sm font-bold ${perCh(c.id) >= c.min_stories ? "text-[#1E6B43]" : "text-[#B45309]"}">${perCh(c.id)}개 모임</span>
           ${canEdit() ? `<button class="btn btn-soft !py-1" onclick="App.moveChapter('${c.id}',-1)">▲</button><button class="btn btn-soft !py-1" onclick="App.moveChapter('${c.id}',1)">▼</button><button class="btn !py-1 bg-red-50 text-red-700 border border-red-200" onclick="App.deleteChapter('${c.id}')">지우기</button>` : ""}
         </div>`).join("")}
