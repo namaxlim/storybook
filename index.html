@@ -5,7 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>이야기책 - 구술 인터뷰</title>
   <meta name="claude:search" content="어르신 구술 인터뷰와 사진 이야기를 모으는 가족 자서전 웹앱입니다. 질문을 큰 글씨로 보여 주고 말씀을 받아 적어 장별로 모으며, 옛 사진을 올려 사진마다 말씀을 남길 수 있습니다. 따뜻한 베이지 톤의 큰 버튼 화면으로, 회고록·자서전 만들기 도구에 가깝습니다.">
-  <link rel="stylesheet" href="css/tailwind.css?v=18">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#4A3525">
+  <link rel="icon" type="image/png" href="icons/favicon-64.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="이야기책">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="stylesheet" href="css/tailwind.css?v=19">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@500;700&family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
   <style>
@@ -55,6 +63,7 @@
           <select id="font-select" onchange="App.setFont(this.value)" class="btn bg-white border-2 border-[#C8B69E] text-[#4A3525] text-sm !py-1.5">
             <option value="s">작게</option><option value="m">보통</option><option value="l">크게</option><option value="xl">아주 크게</option>
           </select></label>
+        <button id="btn-install" onclick="App.installApp()" class="hidden btn bg-[#1E6B43] text-white text-sm !py-1.5">📲 앱 설치</button>
         <button id="btn-logout" onclick="App.logout()" class="hidden btn btn-soft text-sm">나가기</button>
       </div>
     </div>
@@ -74,8 +83,8 @@
 
   <div id="toast" class="hidden fixed bottom-8 left-1/2 -translate-x-1/2 bg-[#2C241E] text-white px-6 py-4 rounded-2xl text-xl font-bold shadow-2xl z-[60] text-center max-w-[90vw]"></div>
 
-  <script src="js/config.js?v=18"></script>
-  <script src="js/localdb.js?v=18"></script>
-  <script src="js/app.js?v=18"></script>
+  <script src="js/config.js?v=19"></script>
+  <script src="js/localdb.js?v=19"></script>
+  <script src="js/app.js?v=19"></script>
 </body>
 </html>

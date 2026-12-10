@@ -308,6 +308,7 @@ const inPreview = window.top !== window;
       if (!S.user || !this.all().length) return "sent";
       if (!navigator.onLine) { this.badge(); return "queued"; }
       this.busy = true; this.badge();
+      if (useSupabase) { try { await db.auth.getSession(); } catch {} } // 오래 끊겨 있었으면 로그인 갱신 먼저
       let sentAny = 0;
       try {
         for (const item of this.all()) {
@@ -390,8 +391,13 @@ const inPreview = window.top !== window;
     setFont(savedFont() || "m");
     try { window.claude?.use?.("dictation").then((d) => d && Rec.useDictation(d)).catch(() => {}); } catch {}
     if (!useSupabase) $("demo-badge").classList.remove("hidden");
+    setupApp();
     const { data } = await db.auth.getSession();
     if (data.session) return onLogin(data.session.user);
+    // 인터넷이 끊긴 채 앱을 열면 로그인 갱신을 못 하므로, 기기에 남은 로그인 정보로 보관본을 보여 줌
+    if (useSupabase && !navigator.onLine) {
+      try { const ref = new URL(cfg.SUPABASE_URL).hostname.split(".")[0]; const u = JSON.parse(localStorage.getItem(`sb-${ref}-auth-token`) || "null")?.user; if (u) { toast("📴 인터넷이 끊겨 있어 마지막으로 본 내용으로 엽니다."); return onLogin(u); } } catch {}
+    }
     renderLogin();
     db.auth.onAuthStateChange((_e, session) => { if (session && !S.user) onLogin(session.user); });
   }
@@ -404,6 +410,11 @@ const inPreview = window.top !== window;
         <p class="text-base text-[#8C6D53]">어르신께서는 가족이 [설정]에 적어 둔 이메일로 로그인하시면 바로 어르신 화면이 열립니다.</p>
         <input id="login-email" type="email" class="field" placeholder="예: family@example.com">
         <button class="btn btn-main text-xl py-4" onclick="App.sendLogin()">로그인 링크 받기</button>
+        <div id="otp-box" class="hidden flex flex-col gap-3 pt-3 border-t border-[#E2D5C3]">
+          <p class="text-lg text-[#4A3525]"><b>앱으로 설치해 쓰시면</b> 메일의 링크 대신, 메일에 적힌 <b>숫자</b>를 여기에 넣어 주세요. (아이폰은 꼭 이렇게 해야 앱에 로그인됩니다)</p>
+          <input id="login-code" inputmode="numeric" autocomplete="one-time-code" class="field text-2xl tracking-widest text-center" placeholder="메일의 숫자">
+          <button class="btn btn-brown text-xl py-4" onclick="App.verifyCode()">숫자로 로그인</button>
+        </div>
       </section>`;
   }
   async function sendLogin() {
@@ -411,7 +422,15 @@ const inPreview = window.top !== window;
     if (!email) return toast("이메일을 입력해 주세요.");
     const { error } = await db.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split("#")[0] } });
     if (error) return toast("보내지 못했습니다: " + error.message);
-    toast("메일함에서 로그인 링크를 눌러 주세요.");
+    toast("메일함에서 로그인 링크를 누르시거나, 메일의 숫자를 넣어 주세요.");
+    $("otp-box")?.classList.remove("hidden");
+  }
+  async function verifyCode() {
+    const email = $("login-email").value.trim(), token = $("login-code").value.replace(/\D/g, "");
+    if (!email || token.length < 6) return toast("이메일과 메일에 적힌 숫자를 넣어 주세요.");
+    const { data, error } = await db.auth.verifyOtp({ email, token, type: "email" });
+    if (error) return toast("숫자가 맞지 않거나 시간이 지났습니다. 링크를 다시 받아 주세요.");
+    if (data.session && !S.user) onLogin(data.session.user);
   }
   async function onLogin(user) {
     S.user = user;
@@ -421,7 +440,34 @@ const inPreview = window.top !== window;
     const b = S.books.find((x) => x.id === last) || (S.books.length === 1 ? S.books[0] : null);
     if (b) await openBook(b.id); else renderHome();
   }
-  async function logout() { await db.auth.signOut(); location.reload(); }
+  async function logout() { navigator.serviceWorker?.controller?.postMessage("clear-api"); await db.auth.signOut(); location.reload(); }
+
+  // ---------------------------------------------------------------- 📲 앱(홈 화면 설치)
+  let installEvt = null;
+  const isStandalone = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+  const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  function setupApp() {
+    if ("serviceWorker" in navigator && !inPreview && (location.protocol === "https:" || location.hostname === "localhost")) {
+      navigator.serviceWorker.register("sw.js").catch((e) => console.warn("서비스 워커 등록 실패:", e));
+    }
+    window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; $("btn-install")?.classList.remove("hidden"); });
+    window.addEventListener("appinstalled", () => { installEvt = null; $("btn-install")?.classList.add("hidden"); toast("📲 이야기책 앱을 설치했습니다. 홈 화면에서 여세요."); });
+    if (!inPreview && !isStandalone() && isIOS()) $("btn-install")?.classList.remove("hidden");
+  }
+  async function installApp() {
+    if (installEvt) { installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); if (r?.outcome === "accepted") $("btn-install")?.classList.add("hidden"); installEvt = null; return; }
+    openModal(`${modalHead("📲 이야기책 앱 설치", "홈 화면에 아이콘을 만들어 앱처럼 씁니다. 인터넷이 끊겨도 열립니다.")}
+      <div class="p-5 overflow-y-auto space-y-4 text-lg">${installGuide()}</div>`);
+  }
+  function installGuide() {
+    return `<div class="bg-[#FAF6F0] p-4 rounded-xl"><b>🍎 아이폰·아이패드 (사파리)</b>
+        <ol class="list-decimal ml-6 mt-2 space-y-1"><li>사파리로 이 주소를 엽니다.</li><li>아래(아이패드는 위) 가운데 <b>공유 버튼 ⬆️</b>을 누릅니다.</li><li><b>홈 화면에 추가</b>를 누르고 오른쪽 위 <b>추가</b>.</li><li>홈 화면의 <b>이야기책</b> 아이콘으로 엽니다. 처음 한 번은 메일의 <b>숫자</b>로 로그인합니다.</li></ol></div>
+      <div class="bg-[#FAF6F0] p-4 rounded-xl"><b>🤖 안드로이드 (크롬·삼성 인터넷)</b>
+        <ol class="list-decimal ml-6 mt-2 space-y-1"><li>위쪽 <b>📲 앱 설치</b> 버튼이 보이면 누르고 <b>설치</b>.</li><li>버튼이 없으면 오른쪽 위 <b>⋮ 메뉴 → 앱 설치</b>(또는 홈 화면에 추가).</li></ol></div>
+      <div class="bg-[#FAF6F0] p-4 rounded-xl"><b>💻 PC (크롬·엣지)</b>
+        <p class="mt-2">주소창 오른쪽 끝의 <b>설치 아이콘(모니터에 화살표)</b>을 누릅니다.</p></div>
+      <p class="text-base text-[#6B5B4E]">새 버전은 인터넷이 연결된 상태로 앱을 열면 자동으로 반영됩니다. 따로 업데이트하실 필요가 없습니다.</p>`;
+  }
 
   // ---------------------------------------------------------------- 책 고르기 / 만들기
   async function loadBooks() {
@@ -1311,7 +1357,9 @@ const inPreview = window.top !== window;
         <h3 class="text-xl font-bold text-[#4A3525]">📥 예전 구술 웹 기록 가져오기</h3>
         <p class="text-[#6B5B4E]">예전 구술 화면에서 [파일(.txt)로 저장하기]로 받은 파일을 고르면, 장·질문·말씀을 이 책으로 옮깁니다. 말씀은 지금 선택된 어르신(${esc(curPerson()?.name || "")}) 것으로 들어갑니다.</p>
         <input type="file" accept=".txt,text/plain" class="field" onchange="App.importOld(this.files[0])">
-      </section>` : ""}`;
+      </section>` : ""}
+      <details class="card p-6"><summary class="cursor-pointer text-xl font-bold text-[#4A3525]">📲 앱으로 설치하기 ${isStandalone() ? `<span class="text-base text-[#1E6B43]">· 지금 앱으로 쓰는 중</span>` : ""}</summary>
+        <div class="mt-3 space-y-3 text-lg">${installGuide()}</div></details>`;
   }
   async function saveBook() {
     const patch = { title: $("bk-title").value.trim() || S.book.title, subtitle: $("bk-sub").value.trim() || null, purpose: $("bk-purpose").value, status: $("bk-status").value, target_date: $("bk-date").value || null, target_reason: $("bk-reason").value.trim() || null };
@@ -1402,6 +1450,7 @@ const inPreview = window.top !== window;
     openEditStory, saveStoryEdit: once("saveStoryEdit", saveStoryEdit), revertStoryEdit: once("revertStoryEdit", revertStoryEdit), hideStory: once("hideStory", hideStory), restoreStory: once("restoreStory", restoreStory),
     moveStory: once("moveStory", moveStory), moveQuestion: once("moveQuestion", moveQuestion), deleteChapter: once("deleteChapter", deleteChapter),
     goHome, openBook, createBook: once("createBook", createBook), setTab, pickPerson, pickPersonSilently, setFont, logout, sendLogin, closeModal,
+    installApp, verifyCode: once("verifyCode", verifyCode),
     mic: (t, b) => Rec.toggle(t, b), speakQ, draftInput, togglePrev, archSec, archCard, archAll, nextQ: once("nextQ", nextQ), saveAnswer: once("nextQ", nextQ), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
     uploadPhotos: once("uploadPhotos", uploadPhotos), openPhoto, savePhotoComment: once("savePhotoComment", savePhotoComment), savePhotoInfo: once("savePhotoInfo", savePhotoInfo), deletePhoto, followUp, copyAll, downloadTxt,
     saveBook, saveChapters, setElderLogin, startElderPreview, endElderPreview, addChapter: once("addChapter", addChapter), moveChapter, addPerson: once("addPerson", addPerson), invite: once("invite", invite), importOld: once("importOld", importOld), _parseOldTxt: parseOldTxt,
