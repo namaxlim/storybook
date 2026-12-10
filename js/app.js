@@ -352,6 +352,62 @@ const inPreview = window.top !== window;
     // 말씀별 장 지정(이 책에서만). 없으면 질문의 장을 따름
     S.storyCh = {};
     if (!isElder()) (await q(db.from("story_chapters").select("*").eq("book_id", S.book.id))).forEach((r) => (S.storyCh[r.story_id] = r.chapter_id));
+    // 말씀 고친 글·지움 표시(이 책에서만). 원래 말씀(stories)은 그대로 보존
+    S.storyEd = {};
+    if (!isElder()) (await q(db.from("story_edits").select("*").eq("book_id", S.book.id))).forEach((r) => (S.storyEd[r.story_id] = r));
+  }
+  const shownText = (st) => S.storyEd?.[st.id]?.edited_text ?? st.transcript;
+  const isEdited = (st) => S.storyEd?.[st.id]?.edited_text != null;
+  const isHidden = (st) => !!S.storyEd?.[st.id]?.hidden;
+  async function putStoryEdit(storyId, patch) {
+    const cur = S.storyEd[storyId] || { edited_text: null, hidden: false };
+    const row = { book_id: S.book.id, story_id: storyId, edited_text: cur.edited_text, hidden: cur.hidden, edited_by: S.user.id, updated_at: new Date().toISOString(), ...patch };
+    await q(db.from("story_edits").delete().eq("book_id", S.book.id).eq("story_id", storyId));
+    await q(db.from("story_edits").insert(row), "저장 실패");
+    S.storyEd[storyId] = row;
+  }
+  async function openEditStory(storyId) {
+    const st = (await bookStories(true)).find((x) => x.id === storyId); if (!st) return;
+    const hist = await q(db.from("story_revisions").select("*").eq("book_id", S.book.id).eq("story_id", storyId).order("created_at"));
+    openModal(`${modalHead("✏️ 말씀 고치기", "고친 글은 이 책에만 쓰이고, 원래 말씀은 그대로 보관됩니다.")}
+      <div class="p-5 overflow-y-auto space-y-4">
+        <textarea id="edit-text" rows="10" class="field a-text">${esc(shownText(st))}</textarea>
+        <input id="edit-reason" class="field" placeholder="고친 이유 (선택, 예: '형님이 아니라 동생' 말씀)">
+        <div class="flex flex-wrap gap-2">
+          <button class="btn btn-main" onclick="App.saveStoryEdit('${st.id}')">고친 글 저장</button>
+          ${isEdited(st) ? `<button class="btn btn-soft" onclick="App.revertStoryEdit('${st.id}')">원래 말씀으로 되돌리기</button>` : ""}
+        </div>
+        <details class="bg-white rounded-xl p-3 border border-[#E2D5C3]"><summary class="cursor-pointer font-bold text-[#5C4033]">📜 원래 말씀 (${fmtDate(st.told_at)})</summary><p class="mt-2 whitespace-pre-wrap">${esc(st.transcript)}</p></details>
+        ${hist.length ? `<details class="bg-white rounded-xl p-3 border border-[#E2D5C3]"><summary class="cursor-pointer font-bold text-[#5C4033]">🕘 고친 기록 (${hist.length})</summary>
+          ${hist.map((h) => `<div class="mt-2 text-sm border-t pt-2"><b>${fmtDate(h.created_at)}</b>${h.reason ? ` · ${esc(h.reason)}` : ""}<p class="whitespace-pre-wrap text-[#6B5B4E]">${esc(h.after_text ?? "(원래 말씀으로 되돌림)")}</p></div>`).join("")}</details>` : ""}
+      </div>`);
+  }
+  async function saveStoryEdit(storyId) {
+    const st = (await bookStories(true)).find((x) => x.id === storyId);
+    const text = $("edit-text").value.trim();
+    if (!text) return toast("내용이 비어 있습니다. 지우려면 [지우기]를 써 주세요.");
+    const before = shownText(st);
+    if (text === before) { closeModal(); return; }
+    await putStoryEdit(storyId, { edited_text: text === st.transcript ? null : text });
+    await q(db.from("story_revisions").insert({ book_id: S.book.id, story_id: storyId, before_text: before, after_text: text, reason: $("edit-reason").value.trim() || null, changed_by: S.user.id }));
+    closeModal(); toast("고친 글을 저장했습니다."); rerender();
+  }
+  async function revertStoryEdit(storyId) {
+    const st = (await bookStories(true)).find((x) => x.id === storyId);
+    await putStoryEdit(storyId, { edited_text: null });
+    await q(db.from("story_revisions").insert({ book_id: S.book.id, story_id: storyId, before_text: shownText(st), after_text: null, reason: "원래 말씀으로 되돌림", changed_by: S.user.id }));
+    closeModal(); toast("원래 말씀으로 되돌렸습니다."); rerender();
+  }
+  async function hideStory(storyId) {
+    if (!(await ask("이 말씀을 지울까요? 📚 모음 맨 아래 '지운 말씀'에서 언제든 되살릴 수 있습니다."))) return;
+    await putStoryEdit(storyId, { hidden: true }); toast("말씀을 지웠습니다."); rerender();
+  }
+  async function restoreStory(storyId) { await putStoryEdit(storyId, { hidden: false }); toast("말씀을 되살렸습니다."); rerender(); }
+  function rerender() { if (!$("modal").classList.contains("hidden") && S.tab === "photos") return; setTab(S.tab); }
+  function storyTools(st) {
+    if (!canEdit()) return "";
+    return `<button onclick="App.openEditStory('${st.id}')" class="text-[#1E6B43] font-bold underline">✏️ 고치기</button>
+      <button onclick="App.hideStory('${st.id}')" class="text-red-700 font-bold underline">🗑 지우기</button>`;
   }
   // 이 책에서 이 말씀이 들어가는 장 id (null = 장 미정). 우선순위: 말씀별 지정 → 질문의 장
   function storyChapter(st) {
@@ -438,7 +494,7 @@ const inPreview = window.top !== window;
     if (S.qIndex >= list.length) S.qIndex = list.length - 1;
     const cq = list[S.qIndex];
     const ch = S.chapters.find((c) => c.id === cq.chapter_id);
-    const prev = await q(db.from("stories").select("*").eq("question_id", cq.id).order("told_at"));
+    const prev = (await q(db.from("stories").select("*").eq("question_id", cq.id).order("told_at"))).filter((x) => !isHidden(x));
     if (cq.status === "pending" && canTell()) markQ(cq, "asked").catch(() => {});
     let photo = null;
     if (cq.photo_id) photo = (await q(db.from("photos").select("*").eq("id", cq.photo_id)))[0];
@@ -470,7 +526,7 @@ const inPreview = window.top !== window;
       </section>
       ${prev.length ? `<section class="card p-5 !border-[#C9DDCF]">
         <div class="font-bold text-[#1E6B43] mb-2">📝 전에 하신 말씀 (${prev.length})</div>
-        ${prev.map((s) => `<p class="text-lg whitespace-pre-wrap bg-[#F4FAF6] p-3 rounded-xl mb-2">${esc(s.transcript)} <span class="text-sm text-[#6B5B4E]">· ${fmtDate(s.told_at)}</span></p>`).join("")}
+        ${prev.map((s) => `<p class="text-lg whitespace-pre-wrap bg-[#F4FAF6] p-3 rounded-xl mb-2">${esc(shownText(s))} <span class="text-sm text-[#6B5B4E]">· ${fmtDate(s.told_at)}${isEdited(s) ? " · ✏️ 다듬음" : ""}</span> ${storyTools(s)}</p>`).join("")}
         <p class="text-sm text-[#6B5B4E]">더 하실 말씀이 있으면 아래에 이어서 남기시면 새 기록으로 더해집니다. (원본은 고치지 않습니다)</p>
       </section>` : ""}
       <section class="card p-6 sm:p-8 !border-[#D8C7B0]">
@@ -607,7 +663,7 @@ const inPreview = window.top !== window;
       <div id="upload-progress" class="hidden card p-4 text-lg font-bold text-[#4A3525]"></div>
       <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
         ${photos.map((p) => {
-          const n = stories.filter((s) => s.photo_id === p.id).length;
+          const n = stories.filter((s) => s.photo_id === p.id && !isHidden(s)).length;
           const who = links.filter((l) => l.photo_id === p.id).map((l) => S.people.find((x) => x.id === l.person_id)?.name).filter(Boolean);
           return `<button onclick="App.openPhoto('${p.id}')" class="card overflow-hidden text-left hover:border-[#B45309] !rounded-2xl">
             <img data-bucket="photos" data-path="${esc(p.thumbnail_path || p.storage_path)}" class="w-full aspect-square object-cover bg-[#F3ECE0]" alt="">
@@ -662,7 +718,7 @@ const inPreview = window.top !== window;
     const p = (await q(db.from("photos").select("*").eq("id", id)))[0];
     if (!p) return toast("사진을 찾지 못했습니다.");
     const links = await q(db.from("photo_people").select("*").eq("photo_id", id));
-    const stories = await q(db.from("stories").select("*").eq("photo_id", id).order("told_at"));
+    const stories = (await q(db.from("stories").select("*").eq("photo_id", id).order("told_at"))).filter((x) => !isHidden(x));
     const recorders = await nameMap(stories.map((s) => s.recorded_by));
     const tellers = await peopleMap(stories.map((s) => s.person_id));
     const longSide = Math.max(p.width || 0, p.height || 0);
@@ -677,7 +733,7 @@ const inPreview = window.top !== window;
         <section class="card p-5 space-y-4 !border-[#C9DDCF]">
           <div class="text-xl font-bold text-[#1E6B43]">💬 이 사진에 대한 말씀 (${stories.length})</div>
           ${stories.map((s) => `<div class="bg-[#F4FAF6] p-4 rounded-xl">
-              <p class="a-text whitespace-pre-wrap">${esc(s.transcript)}</p>
+              <p class="a-text whitespace-pre-wrap">${esc(shownText(s))}</p>
               ${s.audio_file_id ? `<audio controls preload="none" data-bucket="audio" data-path="${esc(s.audio_file_id)}" class="w-full mt-2"></audio>` : ""}
               <div class="text-sm text-[#6B5B4E] mt-1">${esc(tellers[s.person_id] || "")} 말씀 · ${fmtDate(s.told_at)} · 받아 적은 분 ${esc(recorders[s.recorded_by] || "")}
                 ${canEdit() ? ` · <button class="underline" onclick="App.followUp('${s.id}')">↪️ 이어서 여쭙기</button>` : ""}</div>
@@ -754,9 +810,10 @@ const inPreview = window.top !== window;
     if (missing.length) (await q(db.from("people").select("*").in("id", missing))).forEach((p) => (m[p.id] = p.name));
     return m;
   }
-  async function bookStories() {
+  async function bookStories(includeHidden = false) {
     const ids = S.people.map((p) => p.id);
-    return ids.length ? await q(db.from("stories").select("*").in("person_id", ids).order("told_at")) : [];
+    const all = ids.length ? await q(db.from("stories").select("*").in("person_id", ids).order("told_at")) : [];
+    return includeHidden ? all : all.filter((x) => !isHidden(x));
   }
   function groupStories(stories) {
     const qMap = Object.fromEntries(S.questions.map((x) => [x.id, x]));
@@ -771,7 +828,8 @@ const inPreview = window.top !== window;
   }
   async function renderArchive() {
     const v = $("view");
-    const stories = await bookStories();
+    const allStories = await bookStories(true);
+    const stories = allStories.filter((x) => !isHidden(x));
     const tellers = await peopleMap(stories.map((s) => s.person_id));
     const groups = groupStories(stories);
     v.innerHTML = `
@@ -790,13 +848,16 @@ const inPreview = window.top !== window;
             <div class="text-sm font-bold text-[#8C6D53] flex justify-between gap-2 flex-wrap"><span>${esc(tellers[s.person_id])} 말씀</span><span>${fmtDate(s.told_at)}${s.audio_seconds ? ` · 🔊 ${s.audio_seconds}초` : ""}</span></div>
             ${qq ? `<p class="font-bold text-[#4A3525] mt-1">Q. ${esc(fill(qq.text))}</p>` : ""}
             ${s.photo_id ? `<button onclick="App.openPhoto('${s.photo_id}')" class="mt-2"><img data-bucket="photos" data-path="" data-photo="${s.photo_id}" class="h-24 rounded-lg bg-[#F3ECE0]" alt="사진"></button>` : ""}
-            <p class="mt-2 whitespace-pre-wrap leading-relaxed bg-[#FAF6F0] p-3.5 rounded-xl text-lg">${esc(s.transcript)}</p>
+            <p class="mt-2 whitespace-pre-wrap leading-relaxed bg-[#FAF6F0] p-3.5 rounded-xl text-lg">${esc(shownText(s))}</p>
+            ${isEdited(s) ? `<details class="text-sm text-[#6B5B4E] mt-1"><summary class="cursor-pointer">✏️ 다듬은 글입니다 · 원래 말씀 보기</summary><p class="whitespace-pre-wrap mt-1">${esc(s.transcript)}</p></details>` : ""}
             ${[s.period_text, s.place_text].some(Boolean) ? `<div class="text-sm text-[#6B5B4E] mt-1">🕰️ ${esc([s.period_text, s.place_text].filter(Boolean).join(" · "))}</div>` : ""}
             ${s.audio_file_id ? `<audio controls preload="none" data-bucket="audio" data-path="${esc(s.audio_file_id)}" class="w-full mt-2"></audio>` : ""}
-            ${canEdit() ? `<div class="mt-2 flex flex-wrap items-center gap-3">${chapterSelect(storyChapter(s), `App.moveStory('${s.id}', this.value)`, "이 말씀의 장")}<button onclick="App.followUp('${s.id}')" class="text-[#92400E] font-bold underline">↪️ 이어서 여쭙기</button></div>` : ""}
+            ${canEdit() ? `<div class="mt-2 flex flex-wrap items-center gap-3">${chapterSelect(storyChapter(s), `App.moveStory('${s.id}', this.value)`, "이 말씀의 장")}<button onclick="App.followUp('${s.id}')" class="text-[#92400E] font-bold underline">↪️ 이어서 여쭙기</button>${storyTools(s)}</div>` : ""}
           </div>`).join("") || `<p class="text-[#6B5B4E]">아직 없습니다.</p>`}
         </section>`;
-      }).join("")}`;
+      }).join("")}
+      ${(() => { const hid = canEdit() ? allStories.filter(isHidden) : []; return hid.length ? `<details class="card p-5"><summary class="cursor-pointer font-bold text-[#6B5B4E]">🗑 지운 말씀 (${hid.length}) · 되살릴 수 있습니다</summary>
+        ${hid.map((s) => `<div class="mt-3 border-t pt-3"><p class="whitespace-pre-wrap text-[#6B5B4E]">${esc(shownText(s))}</p><button onclick="App.restoreStory('${s.id}')" class="mt-1 text-[#1E6B43] font-bold underline">↩️ 되살리기</button></div>`).join("")}</details>` : ""; })()}`;
     // 사진 썸네일 경로 채우기
     const pids = [...new Set(stories.map((s) => s.photo_id).filter(Boolean))];
     if (pids.length) {
@@ -825,7 +886,7 @@ const inPreview = window.top !== window;
         t += `----------------------------------------\n[${tellers[s.person_id]}] (${fmtDate(s.told_at)})${s.period_text || s.place_text ? ` 〈${[s.period_text, s.place_text].filter(Boolean).join(", ")}〉` : ""}\n`;
         if (qq) t += `질문 ${i + 1}: ${fill(qq.text)}\n`;
         if (s.photo_id) t += `(사진에 대한 말씀)\n`;
-        t += `\n말씀:\n${s.transcript}\n\n`;
+        t += `\n말씀:\n${shownText(s)}\n\n`;
       });
     }
     return t;
@@ -1108,6 +1169,7 @@ const inPreview = window.top !== window;
 
 
   window.App = {
+    openEditStory, saveStoryEdit: once("saveStoryEdit", saveStoryEdit), revertStoryEdit: once("revertStoryEdit", revertStoryEdit), hideStory: once("hideStory", hideStory), restoreStory: once("restoreStory", restoreStory),
     moveStory: once("moveStory", moveStory), moveQuestion: once("moveQuestion", moveQuestion), deleteChapter: once("deleteChapter", deleteChapter),
     goHome, openBook, createBook: once("createBook", createBook), setTab, pickPerson, pickPersonSilently, setFont, logout, sendLogin, closeModal,
     mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,

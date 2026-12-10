@@ -533,3 +533,38 @@ create policy story_chapters_write on story_chapters for all
               and exists (select 1 from stories s where s.id = story_id and can_see_person(s.person_id))
               and (chapter_id is null or exists (select 1 from chapters c where c.id = chapter_id and c.book_id = story_chapters.book_id)));
 grant select, insert, update, delete on story_chapters to authenticated;
+
+-- 말씀 고치기·지우기 (2026-12-10, 설계도에 없는 표)
+-- 원칙 3(구술 원본은 고치지 않음)을 지키려고, 고친 글과 지움 표시는 책별로 따로 저장. stories 는 그대로.
+-- 나중에 원고 단계에서 book_items.edited_text / revisions 로 옮겨 쓸 수 있음.
+create table if not exists story_edits (
+  book_id     uuid not null references books(id) on delete cascade,
+  story_id    uuid not null references stories(id) on delete cascade,
+  edited_text text,                          -- 비어 있으면 원래 말씀 그대로
+  hidden      boolean not null default false, -- 지운 말씀 (되살릴 수 있음)
+  edited_by   uuid references profiles(id),
+  updated_at  timestamptz not null default now(),
+  primary key (book_id, story_id)
+);
+create table if not exists story_revisions (
+  id          uuid primary key default gen_random_uuid(),
+  book_id     uuid not null references books(id) on delete cascade,
+  story_id    uuid not null references stories(id) on delete cascade,
+  before_text text,
+  after_text  text,                           -- 비어 있으면 원래 말씀으로 되돌림
+  reason      text,
+  changed_by  uuid references profiles(id),
+  created_at  timestamptz not null default now()
+);
+alter table story_edits enable row level security;
+alter table story_revisions enable row level security;
+create policy story_edits_select on story_edits for select using (is_book_member(book_id));
+create policy story_edits_write on story_edits for all
+  using (is_book_member(book_id, array['owner','editor']::member_role[]))
+  with check (is_book_member(book_id, array['owner','editor']::member_role[])
+              and exists (select 1 from stories s where s.id = story_id and can_see_person(s.person_id)));
+create policy story_revisions_select on story_revisions for select using (is_book_member(book_id));
+create policy story_revisions_insert on story_revisions for insert
+  with check (changed_by = auth.uid() and is_book_member(book_id, array['owner','editor']::member_role[]));
+grant select, insert, update, delete on story_edits to authenticated;
+grant select, insert on story_revisions to authenticated;

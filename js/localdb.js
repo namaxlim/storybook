@@ -21,7 +21,7 @@
     approvals: () => ({ book_item_id: null, note: null, audio_file_id: null, recorded_by: DEMO_USER.id }),
     editions: () => ({ published_by: DEMO_USER.id, published_at: new Date().toISOString() }),
   };
-  const COMPOSITE_KEYS = { story_chapters: ["book_id", "story_id"], book_members: ["book_id", "profile_id"], book_people: ["book_id", "person_id"], photo_people: ["photo_id", "person_id"] };
+  const COMPOSITE_KEYS = { story_edits: ["book_id", "story_id"], story_chapters: ["book_id", "story_id"], book_members: ["book_id", "profile_id"], book_people: ["book_id", "person_id"], photo_people: ["photo_id", "person_id"] };
 
   const load = (t) => { try { return JSON.parse(localStorage.getItem(PREFIX + t) || "[]"); } catch { return []; } };
   const save = (t, rows) => localStorage.setItem(PREFIX + t, JSON.stringify(rows));
