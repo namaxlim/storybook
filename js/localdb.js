@@ -38,6 +38,7 @@
     in(c, arr) { this.filters.push((r) => arr.includes(r[c])); return this; }
     is(c, v) { this.filters.push((r) => (r[c] ?? null) === v); return this; }
     order(c, o = {}) { this.orders.push([c, o.ascending !== false]); return this; }
+    limit(n) { this.lim = n; return this; }
     single() { this.mode = "single"; return this; }
     maybeSingle() { this.mode = "maybe"; return this; }
     then(res, rej) { return Promise.resolve().then(() => this.run()).then(res, rej); }
@@ -50,6 +51,9 @@
         out = this.values.map((v) => ({ ...(keys ? {} : { id: uuid() }), ...(DEFAULTS[this.table] ? DEFAULTS[this.table]() : {}), created_at: now, ...v }));
         for (const r of out) {
           if (keys && rows.some((x) => keys.every((k) => x[k] === r[k]))) return { data: null, error: { message: "이미 등록되어 있습니다." } };
+        }
+        if (this.table === "blueprints") { // 트리거 흉내: 새 판만 현재 판
+          rows = rows.map((x) => (out.some((r) => r.book_id === x.book_id) ? { ...x, is_current: false } : x));
         }
         rows = rows.concat(out); save(this.table, rows);
         if (this.table === "books") { // 트리거 흉내: 만든 사람 = 주인
@@ -67,6 +71,7 @@
       } else {
         out = rows.filter((r) => this.match(r));
         for (const [c, asc] of [...this.orders].reverse()) out.sort((a, b) => ((a[c] ?? "") > (b[c] ?? "") ? 1 : (a[c] ?? "") < (b[c] ?? "") ? -1 : 0) * (asc ? 1 : -1));
+        if (this.lim != null) out = out.slice(0, this.lim);
       }
       if (this.op !== "select" && !this.returning) return { data: null, error: null };
       if (this.mode === "single") return out.length === 1 ? { data: out[0], error: null } : { data: null, error: { message: "행을 찾지 못했습니다." } };

@@ -20,7 +20,8 @@ const inPreview = window.top !== window;
     bookStatus: { collecting: "모으는 중", editing: "다듬는 중", reviewing: "확인 중", confirmed: "확정", published: "출판됨" },
     role: { owner: "주인", editor: "편집", viewer: "보기" },
     personRole: { main: "주인공", co_main: "공동 주인공", appearing: "등장인물" },
-    source: { blueprint: "설계도", followup: "이어 묻기", photo: "사진 질문", family: "가족 추가" },
+    source: { blueprint: "설계도", followup: "이어 묻기", photo: "사진 질문", family: "가족 추가", ai: "AI 추천" },
+    aiKind: { gap: "빈칸 채우기", followup: "이어 묻기", photo: "사진 보며", person: "사람 이야기", era: "그 시절", reflection: "돌아보기" },
     qStatus: { pending: "대기", asked: "여쭘", answered: "답변됨", skipped: "건너뜀" },
   };
 
@@ -361,7 +362,7 @@ const inPreview = window.top !== window;
   }
 
   function setTab(tab) {
-    Rec.discard(); speechSynthesis?.cancel?.();
+    Rec.discard(); speechSynthesis?.cancel?.(); clearTimeout(aiPoll);
     if (isElder() && !["interview", "photos"].includes(tab)) tab = "interview";
     S.tab = tab;
     $("tabs").classList.remove("hidden");
@@ -725,7 +726,7 @@ const inPreview = window.top !== window;
     v.innerHTML = `
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="serif text-2xl font-bold text-[#4A3525]">📚 모인 이야기 <span class="text-lg text-[#8C6D53]">(${stories.length}개)</span></h2>
-        <div class="flex gap-2 flex-wrap"><button onclick="App.copyAll()" class="btn bg-[#B45309] text-white">📋 전체 복사</button><button onclick="App.downloadTxt()" class="btn btn-brown">💾 .txt 저장</button></div>
+        <div class="flex gap-2 flex-wrap">${canEdit() ? `<button onclick="App.openAi()" class="btn btn-main">🤖 AI 책 분석</button>` : ""}<button onclick="App.copyAll()" class="btn bg-[#B45309] text-white">📋 전체 복사</button><button onclick="App.downloadTxt()" class="btn btn-brown">💾 .txt 저장</button></div>
       </div>
       ${groups.map((g) => {
         const min = g.chapter?.min_stories;
@@ -783,6 +784,122 @@ const inPreview = window.top !== window;
     const t = await exportText(); if (!t) return toast("저장할 이야기가 없습니다.");
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], { type: "text/plain;charset=utf-8" }));
     a.download = `${S.book.title}_구술기록_${new Date().toISOString().slice(0, 10)}.txt`; a.click(); URL.revokeObjectURL(a.href);
+  }
+
+
+  // ---------------------------------------------------------------- 🤖 AI 책 분석 · 맞춤 질문
+  // 책 한 권의 말씀과 사진 전체를 서버(Supabase Edge Function "book-ai")에서 Claude 가 읽고,
+  // 요약·인물·연표·사진 설명·빈칸 + 어르신 맞춤 질문을 만듭니다. AI 키는 서버 비밀에만 있습니다.
+  let aiPoll = null;
+  async function latestBlueprint() {
+    return (await q(db.from("blueprints").select("*").eq("book_id", S.book.id).eq("is_current", true).limit(1)))[0] || null;
+  }
+  async function openAi() {
+    clearTimeout(aiPoll);
+    const v = $("view");
+    v.innerHTML = `<p class="text-lg text-[#6B5B4E]">불러오는 중...</p>`;
+    const bp = await latestBlueprint();
+    const runs = useSupabase ? await q(db.from("ai_runs").select("*").eq("book_id", S.book.id).order("created_at", { ascending: false }).limit(1)) : [];
+    const run = runs[0];
+    v.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="serif text-2xl font-bold text-[#4A3525]">🤖 AI 책 분석 · 맞춤 질문</h2>
+        <button class="btn btn-soft" onclick="App.setTab('archive')">← 모은 이야기로</button>
+      </div>
+      <section class="card p-6 space-y-3">
+        <h3 class="text-xl font-bold text-[#4A3525]">🧭 이 어르신께 질문할 때 (질문 방식)</h3>
+        <p class="text-[#6B5B4E]">AI 가 질문을 만들 때 꼭 지키는 이 책만의 규칙입니다. 적어 둔 만큼 질문이 어르신께 맞춰집니다.</p>
+        <label class="font-bold">질문할 때 지켜 주세요</label>
+        <textarea id="bp-rules" class="field" rows="3" placeholder="예: 경상도 말씨를 좋아하심. 손주 이야기를 하면 신이 나심. 짧게 여쭤야 함.">${esc(bp?.interview_rules)}</textarea>
+        <label class="font-bold">피할 이야기 (AI 가 절대 묻지 않음)</label>
+        <textarea id="bp-avoid" class="field" rows="2" placeholder="예: 큰아들 사고 이야기, 사업 실패">${esc(bp?.avoid_topics)}</textarea>
+        <button class="btn btn-brown" onclick="App.saveBlueprint()">질문 방식 저장</button>
+      </section>
+      <section class="card p-6 space-y-3">
+        <h3 class="text-xl font-bold text-[#4A3525]">📖 책 전체 분석하기</h3>
+        ${useSupabase ? `<p class="text-[#6B5B4E]">지금까지 모인 말씀과 사진을 모두 읽고 정리한 뒤, 다음 질문을 추천합니다. 1~3분쯤 걸립니다. Gemini 무료 사용량 안에서는 돈이 들지 않습니다.</p>
+          <div class="flex flex-wrap items-center gap-2">
+            ${personPicker("App.pickPersonSilently(this.value)")}
+            <label class="font-bold">추천 질문 <select id="ai-count" class="field !w-auto">${[5, 10, 15, 20].map((n) => `<option ${n === 10 ? "selected" : ""}>${n}</option>`).join("")}</select>개</label>
+            <button id="ai-go" class="btn btn-main text-lg" onclick="App.startAi()">🤖 분석 시작</button>
+          </div>` : `<p class="text-[#B45309] font-bold">체험 모드(이 브라우저에만 저장)에서는 AI 분석을 할 수 없습니다. 실제 주소(namaxlim.github.io/storybook)에서 로그인해 주세요.</p>`}
+        <div id="ai-status" class="text-lg font-bold text-[#92400E]"></div>
+      </section>
+      <div id="ai-result" class="space-y-4"></div>`;
+    if (run) showRun(run);
+  }
+  async function saveBlueprint() {
+    const rules = $("bp-rules").value.trim(), avoid = $("bp-avoid").value.trim() || null;
+    const cur = await latestBlueprint();
+    // 설계도는 고칠 때마다 새 판(version)으로 쌓아 둡니다 (예전 판은 is_current=false 로 남음)
+    await q(db.from("blueprints").insert({ book_id: S.book.id, version: (cur?.version || 0) + 1, intake: cur?.intake || {}, interview_rules: rules,
+      writing_style: cur?.writing_style || "", avoid_topics: avoid, created_by: "family" }), "저장 실패");
+    toast("질문 방식을 저장했습니다. 다음 분석부터 반영됩니다.");
+  }
+  async function startAi() {
+    $("ai-go").disabled = true;
+    $("ai-status").textContent = "AI 에게 자료를 보내는 중...";
+    const { data, error } = await db.functions.invoke("book-ai", { body: { book_id: S.book.id, person_id: S.personId, count: +$("ai-count").value } });
+    if (error || data?.error) {
+      let msg = data?.error;
+      try { msg = msg || (await error.context?.json?.())?.error; } catch {}
+      $("ai-go").disabled = false; $("ai-status").textContent = "";
+      return toast("분석을 시작하지 못했습니다: " + (msg || error?.message || ""));
+    }
+    if (data.already_running) toast("이 책 분석이 이미 진행 중이라 그 결과를 기다립니다.");
+    pollRun(data.run_id, Date.now());
+  }
+  async function pollRun(id, t0) {
+    const run = (await q(db.from("ai_runs").select("*").eq("id", id).limit(1)))[0];
+    if (!$("ai-status")) return; // 다른 화면으로 나감
+    if (run?.status === "running" && Date.now() - t0 < 8 * 60_000) {
+      const sec = Math.round((Date.now() - t0) / 1000);
+      $("ai-status").textContent = `AI 가 말씀 ${run.story_count ?? "…"}개, 사진 ${run.photo_count ?? "…"}장을 읽고 있습니다... (${sec}초)`;
+      aiPoll = setTimeout(() => pollRun(id, t0), 4000);
+      return;
+    }
+    $("ai-go") && ($("ai-go").disabled = false);
+    $("ai-status").textContent = run?.status === "done" ? "✅ 분석이 끝났습니다." : `분석하지 못했습니다. ${run?.error || "시간이 너무 오래 걸렸습니다."}`;
+    if (run?.status === "done") showRun(run);
+  }
+  function showRun(run) {
+    const r = run.result, box = $("ai-result");
+    if (!r || !box) { if (run.status === "error" && $("ai-status")) $("ai-status").textContent = `지난 분석 실패: ${run.error || ""}`; return; }
+    const sec = (title, body) => body ? `<section class="card p-6 space-y-2"><h3 class="text-xl font-bold text-[#4A3525]">${title}</h3>${body}</section>` : "";
+    const li = (arr, f) => arr?.length ? `<ul class="space-y-1.5 text-lg">${arr.map((x) => `<li>• ${f(x)}</li>`).join("")}</ul>` : "";
+    const has = (t) => S.questions.some((x) => x.text.trim() === t.trim());
+    box.innerHTML = `
+      <p class="text-sm text-[#6B5B4E]">${fmtDate(run.created_at)} 분석 · 말씀 ${run.story_count ?? 0}개 · 사진 ${run.photo_count ?? 0}장 · ${esc(run.model || "")}</p>
+      ${sec("💡 추천 질문", (r.questions || []).map((x, i) => `<div class="bg-[#FAF6F0] p-4 rounded-xl space-y-1">
+          <div class="text-sm font-bold text-[#8C6D53]">${esc(LABEL.aiKind[x.kind] || x.kind)}${x.chapter ? ` · ${esc(x.chapter)}` : ""}</div>
+          <p class="text-xl font-bold text-[#4A3525]">${esc(fill(x.text))}</p>
+          <p class="text-[#6B5B4E]">왜? ${esc(x.reason)}</p>
+          ${has(x.text) ? `<span class="font-bold text-[#1E6B43]">✓ 질문 목록에 들어 있음</span>` : `<button class="btn btn-amber" data-aiq="${i}" onclick="App.addAiQuestion('${run.id}', ${i}, this)">➕ 질문 목록에 넣기</button>`}
+        </div>`).join(""))}
+      ${sec("📝 책 전체 요약", `<p class="text-lg leading-relaxed whitespace-pre-wrap">${esc(r.summary)}</p>${r.themes?.length ? `<p class="mt-2">${r.themes.map((t) => `<span class="inline-block bg-[#F3ECE0] rounded-full px-3 py-1 mr-1 mb-1">#${esc(t)}</span>`).join("")}</p>` : ""}`)}
+      ${sec("🕳️ 아직 비어 있는 이야기", li(r.gaps, (g) => `<b>${esc(g.chapter)}</b> — ${esc(g.missing)}`))}
+      ${sec("👪 자주 나오는 사람", li(r.people, (p) => `<b>${esc(p.name)}</b>${p.relation ? ` (${esc(p.relation)})` : ""} — ${esc(p.note)}`))}
+      ${sec("🕰️ 연표", li(r.timeline, (t) => `<b>${esc(t.when)}</b>${t.is_guess ? ` <span class="text-sm text-[#B45309]">(추정)</span>` : ""} — ${esc(t.event)}`))}
+      ${sec("📍 장소", li(r.places, (p) => `<b>${esc(p.name)}</b> — ${esc(p.note)}`))}
+      ${sec("📷 사진 읽기", r.photos?.length ? `<div class="grid sm:grid-cols-2 gap-3">${r.photos.map((p) => `<div class="flex gap-3 bg-[#FAF6F0] p-3 rounded-xl">
+          ${p.photo_id ? `<button onclick="App.openPhoto('${p.photo_id}')"><img data-bucket="photos" data-path="" data-photo="${p.photo_id}" class="w-24 h-24 object-cover rounded-lg bg-[#F3ECE0]" alt=""></button>` : ""}
+          <div><p>${esc(p.description)}</p>${p.links ? `<p class="text-sm text-[#6B5B4E] mt-1">${esc(p.links)}</p>` : ""}</div></div>`).join("")}</div>` : "")}`;
+    box._run = run;
+    const pids = (r.photos || []).map((p) => p.photo_id).filter(Boolean);
+    if (pids.length) q(db.from("photos").select("*").in("id", pids)).then((ph) => {
+      box.querySelectorAll("[data-photo]").forEach((el) => { const p = ph.find((x) => x.id === el.dataset.photo); el.dataset.path = p ? p.thumbnail_path || p.storage_path : ""; });
+      hydrateMedia(box);
+    });
+  }
+  async function addAiQuestion(runId, i, btn) {
+    const run = $("ai-result")?._run; const x = run?.id === runId ? run.result.questions[i] : null; if (!x) return;
+    btn.disabled = true;
+    const row = await q(db.from("questions").insert({
+      book_id: S.book.id, chapter_id: x.chapter_id || null, person_id: run.person_id || null, text: x.text, source: "ai",
+      photo_id: x.photo_id || null, from_story_id: x.story_ids?.[0] || null, sort_order: 200 + S.questions.length,
+    }).select().single(), "질문을 넣지 못했습니다");
+    S.questions.push(row);
+    btn.outerHTML = `<span class="font-bold text-[#1E6B43]">✓ 질문 목록에 넣었습니다</span>`;
   }
 
   // ---------------------------------------------------------------- ⚙️ 설정
@@ -941,6 +1058,7 @@ const inPreview = window.top !== window;
     mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
     uploadPhotos: once("uploadPhotos", uploadPhotos), openPhoto, savePhotoComment: once("savePhotoComment", savePhotoComment), savePhotoInfo: once("savePhotoInfo", savePhotoInfo), deletePhoto, followUp, copyAll, downloadTxt,
     saveBook, saveChapters, setElderLogin, startElderPreview, endElderPreview, addChapter: once("addChapter", addChapter), moveChapter, addPerson: once("addPerson", addPerson), invite: once("invite", invite), importOld: once("importOld", importOld), _parseOldTxt: parseOldTxt,
+    openAi, _showRun: showRun, saveBlueprint: once("saveBlueprint", saveBlueprint), startAi: once("startAi", startAi), addAiQuestion,
   };
   $("modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
   start().catch((e) => { console.error(e); toast("시작하지 못했습니다: " + e.message); });

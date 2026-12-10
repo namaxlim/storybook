@@ -29,6 +29,28 @@
 | 📚 모음 | 장별로 모인 이야기, 장별 목표 대비 개수, 이어 묻기, 전체 복사·txt 저장 | stories, questions |
 | ⚙️ 설정 | 책 정보·목표일, 장 구성·순서·최소 이야기 수, 어르신 추가, 가족 초대(주인), 예전 구술 웹 txt 가져오기 | books, chapters, people, book_people, book_members |
 
+## 🤖 AI 책 분석 · 맞춤 질문 (2026-12-09 추가)
+📚 모음 → **🤖 AI 책 분석** (주인·편집 가족만). 책 한 권에 모인 말씀 전체와 사진(썸네일)을 AI(기본 Gemini)가 한 번에 읽고
+요약·자주 나오는 사람·연표·장소·사진 설명·빈 장을 정리한 뒤, 어르신 맞춤 다음 질문을 이유와 함께 추천합니다.
+추천 질문은 가족이 골라 **➕ 질문 목록에 넣기** 를 눌러야 구술 탭에 들어갑니다(출처 "AI 추천").
+
+| 부분 | 파일 |
+|---|---|
+| 인터뷰어 스킬(질문 만드는 고정 지침) | `supabase/functions/book-ai/skill.ts` |
+| 서버 함수 (AI 키는 여기 비밀로만) | `supabase/functions/book-ai/index.ts` |
+| 추가 표·권한 | `supabase/ai_2026-12-09.sql` (`ai_runs` 표, 질문 출처 `ai`) |
+| 책별 질문 방식 | 화면의 "질문할 때 지켜 주세요 / 피할 이야기" → `blueprints.interview_rules / avoid_topics` (고칠 때마다 새 판) |
+
+켜는 순서
+1. SQL Editor 에서 `supabase/ai_2026-12-09.sql` 실행 (지우는 문장 없음)
+2. aistudio.google.com 에서 API 키 발급 → Supabase → Edge Functions → Secrets 에 `GEMINI_API_KEY` 로 저장
+   (모델 바꾸기: 비밀 `GEMINI_MODEL`. Gemini 키 대신 `ANTHROPIC_API_KEY` 만 있으면 Claude 로 분석)
+   주의: Gemini 무료 사용량으로 보낸 자료는 Google 이 서비스 개선에 쓰고 사람이 볼 수도 있음(Google 약관). 결제 등록한 유료 사용은 해당 없음.
+3. 함수 `book-ai` 배포, **verify_jwt 끔** (새 publishable 키 방식이라 함수 안에서 로그인 사용자를 직접 확인함)
+
+가정: 모델 `gemini-3.8-flash`(무료 사용량 있음, 2026-12 기준), 사진은 최근 60장까지·480px 썸네일로 보냄, 분석은 백그라운드로 돌고 화면이 4초마다 결과를 확인.
+같은 책 분석이 돌고 있으면 새로 시작하지 않음(중복 과금 방지). 체험 모드에서는 "질문 방식" 저장만 되고 분석은 안 됨.
+
 ## 설계도와 다르게 한 것 / 가정
 - **사진 원본**: 구글 드라이브 연동 전까지 Supabase Storage(`photos` 버킷)에 보관 → `photos.storage_path` 칼럼 추가. `drive_file_id` 는 드라이브 연결 후 채움.
 - **사진 코멘트** = 설계도 검토사항 ②안 그대로, 어르신 말씀을 `stories.photo_id` 로 저장. 가족끼리 주고받는 메모용 표는 설계도에 없어 넣지 않음.
@@ -37,7 +59,7 @@
 - book_items·revisions·approvals·editions·blueprints 는 표와 권한만 만들어 두고 화면은 2~3단계에서.
 
 ## 시험
-- `test/supabase_stub.sql` + `test/rls_test.sql`: 로컬 PostgreSQL 16 에서 스키마·권한 규칙 시험 (주인/편집/남 세 계정).
+- `test/supabase_stub.sql` + `test/rls_test.sql` (+ `test/ai_runs_test.sql`): 로컬 PostgreSQL 16 에서 스키마·권한 규칙 시험 (주인/편집/남 세 계정).
 - 화면은 체험 모드로 헤드리스 크롬에서 책 만들기→답변→건너뛰기→가족 질문→사진 올리기→사진 말씀→사진 질문→모음→내보내기→예전 txt 가져오기까지 확인.
 
 ## 스타일 다시 만들기
