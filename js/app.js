@@ -841,28 +841,37 @@ const inPreview = window.top !== window;
     const stories = allStories.filter((x) => !isHidden(x));
     const tellers = await peopleMap(stories.map((s) => s.person_id));
     const groups = groupStories(stories);
+    S.archOpen ||= new Set(); S.archCards ||= new Set();
+    const gkey = (g) => g.chapter ? g.chapter.id : g.title;
     v.innerHTML = `
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="serif text-2xl font-bold text-[#4A3525]">📚 모인 이야기 <span class="text-lg text-[#8C6D53]">(${stories.length}개)</span></h2>
         <div class="flex gap-2 flex-wrap">${canEdit() ? `<button onclick="App.openAi()" class="btn btn-main">🤖 AI 책 분석</button>` : ""}<button onclick="App.copyAll()" class="btn bg-[#B45309] text-white">📋 전체 복사</button><button onclick="App.downloadTxt()" class="btn btn-brown">💾 .txt 저장</button></div>
       </div>
+      ${stories.length ? `<div class="flex gap-2 flex-wrap"><button onclick="App.archAll(true)" class="btn btn-soft">▼ 모두 펼치기</button><button onclick="App.archAll(false)" class="btn btn-soft">▲ 모두 접기</button></div>` : ""}
       ${groups.map((g) => {
         const min = g.chapter?.min_stories;
-        return `<section class="space-y-3">
-          <div class="flex items-center justify-between gap-2 border-b-2 border-[#E2D5C3] pb-1">
-            <h3 class="serif text-xl font-bold text-[#5C4033]">${esc(g.title)}</h3>
+        const key = gkey(g);
+        return `<section class="arch-sec${S.archOpen.has(key) ? " open" : ""}" data-key="${esc(key)}">
+          <button type="button" onclick="App.archSec(this)" class="w-full text-left flex items-center justify-between gap-2 border-b-2 border-[#E2D5C3] pb-1 pt-1">
+            <h3 class="serif text-xl font-bold text-[#5C4033]"><span class="arch-arrow">${S.archOpen.has(key) ? "▲" : "▼"}</span> ${esc(g.title)} <span class="text-base font-normal text-[#8C6D53]">(${g.items.length})</span></h3>
             ${min ? `<span class="text-sm font-bold ${g.items.length >= min ? "text-[#1E6B43]" : "text-[#B45309]"}">${g.items.length} / ${min} ${g.items.length >= min ? "· 준비 가능" : ""}</span>` : ""}
-          </div>
-          ${g.items.map(({ s, q: qq }) => `<div class="card p-5 !rounded-2xl">
+          </button>
+          <div class="arch-body space-y-3 mt-3">
+          ${g.items.map(({ s, q: qq }) => `<div class="arch-card card p-5 !rounded-2xl${S.archCards.has(s.id) ? " open" : ""}" data-id="${s.id}">
             <div class="text-sm font-bold text-[#8C6D53] flex justify-between gap-2 flex-wrap"><span>${esc(tellers[s.person_id])} 말씀</span><span>${fmtDate(s.told_at)}${s.audio_seconds ? ` · 🔊 ${s.audio_seconds}초` : ""}</span></div>
-            ${qq ? `<p class="font-bold text-[#4A3525] mt-1">Q. ${esc(fill(qq.text))}</p>` : ""}
-            ${s.photo_id ? `<button onclick="App.openPhoto('${s.photo_id}')" class="mt-2"><img data-bucket="photos" data-path="" data-photo="${s.photo_id}" class="h-24 rounded-lg bg-[#F3ECE0]" alt="사진"></button>` : ""}
-            <p class="mt-2 whitespace-pre-wrap leading-relaxed bg-[#FAF6F0] p-3.5 rounded-xl text-lg">${esc(shownText(s))}</p>
+            ${qq ? `<p class="arch-q font-bold text-[#4A3525] mt-1">Q. ${esc(fill(qq.text))}</p>` : ""}
+            ${s.photo_id ? `<button onclick="App.openPhoto('${s.photo_id}')" class="arch-more mt-2"><img data-bucket="photos" data-path="" data-photo="${s.photo_id}" class="h-24 rounded-lg bg-[#F3ECE0]" alt="사진"></button>` : ""}
+            <div class="mt-2 bg-[#FAF6F0] p-3.5 rounded-xl"><p class="arch-text whitespace-pre-wrap leading-relaxed text-lg">${esc(shownText(s))}</p></div>
+            <div class="arch-more">
             ${isEdited(s) ? `<details class="text-sm text-[#6B5B4E] mt-1"><summary class="cursor-pointer">✏️ 다듬은 글입니다 · 원래 말씀 보기</summary><p class="whitespace-pre-wrap mt-1">${esc(s.transcript)}</p></details>` : ""}
             ${[s.period_text, s.place_text].some(Boolean) ? `<div class="text-sm text-[#6B5B4E] mt-1">🕰️ ${esc([s.period_text, s.place_text].filter(Boolean).join(" · "))}</div>` : ""}
             ${s.audio_file_id ? `<audio controls preload="none" data-bucket="audio" data-path="${esc(s.audio_file_id)}" class="w-full mt-2"></audio>` : ""}
             ${canEdit() ? `<div class="mt-2 flex flex-wrap items-center gap-3">${chapterSelect(storyChapter(s), `App.moveStory('${s.id}', this.value)`, "이 말씀의 장")}<button onclick="App.followUp('${s.id}')" class="text-[#92400E] font-bold underline">↪️ 이어서 여쭙기</button>${storyTools(s)}</div>` : ""}
+            </div>
+            <button type="button" onclick="App.archCard(this)" class="arch-toggle mt-2 text-[#5C4033] font-bold underline">${S.archCards.has(s.id) ? "▲ 접기" : `▼ 펼쳐 보기${canEdit() ? " · 고치기" : ""}`}</button>
           </div>`).join("") || `<p class="text-[#6B5B4E]">아직 없습니다.</p>`}
+          </div>
         </section>`;
       }).join("")}
       ${(() => { const hid = canEdit() ? allStories.filter(isHidden) : []; return hid.length ? `<details class="card p-5"><summary class="cursor-pointer font-bold text-[#6B5B4E]">🗑 지운 말씀 (${hid.length}) · 되살릴 수 있습니다</summary>
@@ -874,6 +883,20 @@ const inPreview = window.top !== window;
       v.querySelectorAll("[data-photo]").forEach((el) => { const p = ph.find((x) => x.id === el.dataset.photo); el.dataset.path = p ? p.thumbnail_path || p.storage_path : ""; });
     }
     hydrateMedia(v);
+  }
+  function archSec(btn) {
+    const sec = btn.closest(".arch-sec"), key = sec.dataset.key, open = !sec.classList.contains("open");
+    sec.classList.toggle("open", open); open ? S.archOpen.add(key) : S.archOpen.delete(key);
+    sec.querySelector(".arch-arrow").textContent = open ? "▲" : "▼";
+  }
+  function archCard(btn, force) {
+    const card = btn.closest(".arch-card"), id = card.dataset.id, open = force ?? !card.classList.contains("open");
+    card.classList.toggle("open", open); open ? S.archCards.add(id) : S.archCards.delete(id);
+    btn.textContent = open ? "▲ 접기" : `▼ 펼쳐 보기${canEdit() ? " · 고치기" : ""}`;
+  }
+  function archAll(open) {
+    document.querySelectorAll("#view .arch-sec").forEach((sec) => { if (sec.classList.contains("open") !== open) archSec(sec.querySelector("button")); });
+    document.querySelectorAll("#view .arch-toggle").forEach((b) => archCard(b, open));
   }
   function followUp(storyId) {
     // 이어 묻기: 그 이야기의 질문과 같은 장에 넣음
@@ -1181,7 +1204,7 @@ const inPreview = window.top !== window;
     openEditStory, saveStoryEdit: once("saveStoryEdit", saveStoryEdit), revertStoryEdit: once("revertStoryEdit", revertStoryEdit), hideStory: once("hideStory", hideStory), restoreStory: once("restoreStory", restoreStory),
     moveStory: once("moveStory", moveStory), moveQuestion: once("moveQuestion", moveQuestion), deleteChapter: once("deleteChapter", deleteChapter),
     goHome, openBook, createBook: once("createBook", createBook), setTab, pickPerson, pickPersonSilently, setFont, logout, sendLogin, closeModal,
-    mic: (t, b) => Rec.toggle(t, b), speakQ, togglePrev, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
+    mic: (t, b) => Rec.toggle(t, b), speakQ, togglePrev, archSec, archCard, archAll, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
     uploadPhotos: once("uploadPhotos", uploadPhotos), openPhoto, savePhotoComment: once("savePhotoComment", savePhotoComment), savePhotoInfo: once("savePhotoInfo", savePhotoInfo), deletePhoto, followUp, copyAll, downloadTxt,
     saveBook, saveChapters, setElderLogin, startElderPreview, endElderPreview, addChapter: once("addChapter", addChapter), moveChapter, addPerson: once("addPerson", addPerson), invite: once("invite", invite), importOld: once("importOld", importOld), _parseOldTxt: parseOldTxt,
     openAi, _showRun: showRun, saveBlueprint: once("saveBlueprint", saveBlueprint), startAi: once("startAi", startAi), addAiQuestion,
