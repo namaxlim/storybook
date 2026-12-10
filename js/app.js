@@ -103,11 +103,14 @@ const inPreview = window.top !== window;
         }
         const el = $(this.targetId); if (!el) return;
         el.value = this.finalText + (interim ? " " + interim : ""); el.scrollTop = el.scrollHeight;
+        this.restarts = 0;
+        if (interim === "") Draft.save(this.targetId);
       };
       r.onresult = ((orig) => (e) => { this.heard = true; orig(e); })(r.onresult);
       r.onerror = (e) => {
         console.warn("음성 인식 오류:", e.error);
-        if (e.error === "no-speech" || e.error === "aborted") return;
+        // 잠깐 끊긴 것(말 없음·네트워크 흔들림)은 멈추지 않고 onend 에서 다시 이어 들음
+        if (["no-speech", "aborted", "network"].includes(e.error)) return;
         const msg = { "not-allowed": "마이크 사용 권한이 막혀 있습니다. 주소창 왼쪽 자물쇠 → 마이크 허용으로 바꿔 주세요.",
           "service-not-allowed": "이 브라우저에서는 말로 적기를 쓸 수 없습니다. 크롬으로 열어 주세요.",
           "audio-capture": "마이크를 쓸 수 없습니다. 노션·줌 등 다른 프로그램이 마이크를 쓰고 있는지, 마이크가 연결되어 있는지 확인해 주세요.",
@@ -119,15 +122,35 @@ const inPreview = window.top !== window;
       r.addEventListener("result", () => this.diag("글자 받는 중 ✓"));
       r.addEventListener("error", (e) => this.diag("오류: " + e.error));
       r.addEventListener("end", () => this.diag("인식 끝" + (this.active ? " → 다시 시작" : "")));
-      r.onend = () => { if (this.active) { try { r.start(); } catch { this.stop(); } } };
+      r.onend = () => {
+        // 끝나는 순간 아직 확정 안 된 글자까지 붙잡아 둠 (끊길 때 마지막 말이 사라지지 않게)
+        const el = $(this.targetId); if (el) this.finalText = el.value.trim();
+        if (this.targetId) Draft.save(this.targetId, true);
+        if (!this.active) return;
+        this.restartLater();
+      };
     },
     // Claude 아티팩트 미리보기 안에서는 브라우저 마이크가 막혀 있어 플랫폼 받아쓰기(dictation)를 씀
     dict: null,
     useDictation(d) {
       this.dict = d;
       d.onPartial(({ text }) => { this.heard = true; const el = $(this.targetId); if (el && this.active) el.value = this.finalText + (text ? " " + text : ""); });
-      d.onFinal(({ text }) => { if (!text) return; this.finalText += (this.finalText ? " " : "") + text.trim(); const el = $(this.targetId); if (el) el.value = this.finalText; });
+      d.onFinal(({ text }) => { if (!text) return; this.finalText += (this.finalText ? " " : "") + text.trim(); const el = $(this.targetId); if (el) el.value = this.finalText; Draft.save(this.targetId); });
       d.onState(({ state }) => { if (state === "idle" && this.active) { this.active = false; this.ui(false); } });
+    },
+    restarts: 0,
+    restartLater() {
+      clearTimeout(this._restartT);
+      if (document.hidden) return; // 화면이 꺼져 있으면 돌아왔을 때 다시 시작
+      if (++this.restarts > 8) { this.stop(); onMicStopped(this.targetId); toast("받아쓰기가 여러 번 끊겼습니다. 적힌 말씀은 임시저장되어 있으니 [말씀 시작하기]를 다시 눌러 주세요."); return; }
+      this._restartT = setTimeout(() => { if (!this.active) return; try { this.recognition.start(); } catch { this.restartLater(); } }, Math.min(300 * this.restarts, 3000));
+    },
+    wake: null,
+    async keepAwake(on) {
+      try {
+        if (on && !this.wake && navigator.wakeLock) { this.wake = await navigator.wakeLock.request("screen"); this.wake.addEventListener?.("release", () => (this.wake = null)); }
+        if (!on && this.wake) { await this.wake.release(); this.wake = null; }
+      } catch {}
     },
     supported() { return !!(this.recognition || this.dict); },
     diagLog: [],
@@ -137,14 +160,15 @@ const inPreview = window.top !== window;
       if (el) el.textContent = "상태: " + this.diagLog.join(" → ");
     },
     toggle(targetId, btnId) {
-      if (this.active && this.targetId === targetId) return this.stop();
+      if (this.active && this.targetId === targetId) { this.stop(); onMicStopped(targetId); return; }
       if (this.active) this.stop();
       if (this.targetId !== targetId) this.discard();
       if (this.dict) {
         window.speechSynthesis?.cancel();
         this.targetId = targetId; this.btnId = btnId;
         this.finalText = ($(targetId)?.value || "").trim();
-        this.active = true; this.ui(true);
+        this.active = true; this.ui(true); this.keepAwake(true);
+        clearInterval(this._saveT); this._saveT = setInterval(() => this.active && Draft.save(this.targetId), 5000);
         this.dict.start().catch((e) => { this.active = false; this.ui(false); toast(String(e?.message || e).includes("not_granted") ? "받아쓰기 권한이 없어 글로 적어 주셔야 합니다." : "받아쓰기를 시작하지 못했습니다."); });
         return;
       }
@@ -153,7 +177,8 @@ const inPreview = window.top !== window;
       window.speechSynthesis?.cancel();
       this.targetId = targetId; this.btnId = btnId;
       this.finalText = ($(targetId)?.value || "").trim();
-      this.active = true; this.ui(true);
+      this.active = true; this.ui(true); this.restarts = 0; this.keepAwake(true);
+      clearInterval(this._saveT); this._saveT = setInterval(() => this.active && Draft.save(this.targetId), 5000);
       this.diagLog = []; this.diag("버튼 누름");
       try { this.recognition.start(); } catch (e) { this.diag("시작 실패: " + e.message); }
       this.heard = false;
@@ -161,7 +186,8 @@ const inPreview = window.top !== window;
       this._silenceTimer = setTimeout(() => { if (this.active && !this.heard) toast(this.diagLog.includes("소리 들림") ? "말씀이 글로 바뀌지 않습니다. 조금 더 크고 또박또박 말씀해 주세요." : "마이크에 소리가 들어오지 않습니다. 노션·줌·카카오톡 등 다른 프로그램이 마이크를 쓰고 있으면 끄고 다시 눌러 주세요."); }, 9000);
     },
     stop() {
-      this.active = false;
+      this.active = false; clearTimeout(this._restartT); clearInterval(this._saveT); this.keepAwake(false);
+      if (this.targetId && $(this.targetId)) Draft.save(this.targetId, true);
       try { this.dict ? this.dict.stop() : this.recognition?.stop(); } catch {}
       if (this.media && this.media.state === "recording") { this.media.pause(); this.seconds += (Date.now() - this.startedAt) / 1000; }
       this.ui(false);
@@ -178,7 +204,7 @@ const inPreview = window.top !== window;
       const out = blob.size > 0 ? { blob, seconds: Math.round(this.seconds), type: m.mimeType || "audio/webm" } : null;
       this.cleanup(); return out;
     },
-    discard() { if (this.active) this.stop(); try { this.media?.state !== "inactive" && this.media?.stop(); } catch {} this.cleanup(); this.targetId = null; },
+    discard() { if (this.active) this.stop(); else if (this.targetId && $(this.targetId)) Draft.save(this.targetId, true); try { this.media?.state !== "inactive" && this.media?.stop(); } catch {} this.cleanup(); this.targetId = null; },
     cleanup() { this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null; this.media = null; this.chunks = []; this.seconds = 0; },
     ui(on) {
       const b = $(this.btnId); if (!b) return;
@@ -188,6 +214,82 @@ const inPreview = window.top !== window;
       const st = document.querySelector(`[data-rec-status="${this.targetId}"]`); if (st) st.classList.toggle("hidden", !on);
     },
   };
+  // 말씀 임시저장: 받아쓰는 동안·글을 고치는 동안 기기(localStorage)에 바로, 서버(story_drafts)에는 20초마다.
+  // 화면이 꺼지거나 브라우저가 닫혀도 다시 열면 되살림. 저장하면 지움.
+  const Draft = {
+    ctx: {}, _last: {}, _timer: {},
+    key(t) { return S.book && t ? `${S.book.id}:${S.personId || ""}:${t}:${this.ctx[t] || ""}` : null; },
+    ls(k) { return "storybook_draft:" + k; },
+    save(t, now) {
+      const k = this.key(t), el = $(t); if (!k || !el || el.disabled) return;
+      const text = el.value.trim() ? el.value : null;
+      try { text ? localStorage.setItem(this.ls(k), JSON.stringify({ text, at: Date.now() })) : localStorage.removeItem(this.ls(k)); } catch {}
+      this.remote(k, text, now);
+    },
+    remote(k, text, now) {
+      if (!useSupabase || !S.user || !S.book) return;
+      const bookId = S.book.id;
+      const go = () => {
+        this._last[k] = Date.now();
+        const p = text == null ? db.from("story_drafts").delete().eq("user_id", S.user.id).eq("draft_key", k)
+          : db.from("story_drafts").upsert({ user_id: S.user.id, book_id: bookId, draft_key: k, body: text, updated_at: new Date().toISOString() });
+        p.then(({ error }) => error && console.warn("임시저장(서버) 실패:", error.message));
+      };
+      clearTimeout(this._timer[k]);
+      if (now || Date.now() - (this._last[k] || 0) > 20000) go(); else this._timer[k] = setTimeout(go, 20000);
+    },
+    put(k, text) { if (!k) return; try { localStorage.setItem(this.ls(k), JSON.stringify({ text, at: Date.now() })); } catch {} this.remote(k, text, true); },
+    drop(k) { if (!k) return; clearTimeout(this._timer[k]); try { localStorage.removeItem(this.ls(k)); } catch {} if (useSupabase && S.user) db.from("story_drafts").delete().eq("user_id", S.user.id).eq("draft_key", k).then(() => {}); },
+    clear(t) {
+      const k = this.key(t); if (!k) return;
+      clearTimeout(this._timer[k]); try { localStorage.removeItem(this.ls(k)); } catch {}
+      if (useSupabase && S.user) db.from("story_drafts").delete().eq("user_id", S.user.id).eq("draft_key", k).then(() => {});
+    },
+    async restore(t) {
+      const k = this.key(t), el = $(t); if (!k || !el || el.value.trim()) return;
+      let best = null;
+      try { best = JSON.parse(localStorage.getItem(this.ls(k)) || "null"); } catch {}
+      if (useSupabase && S.user) {
+        try {
+          const { data } = await db.from("story_drafts").select("body,updated_at").eq("user_id", S.user.id).eq("draft_key", k).maybeSingle();
+          if (data?.body && (!best || new Date(data.updated_at).getTime() > best.at)) best = { text: data.body, at: new Date(data.updated_at).getTime() };
+        } catch {}
+      }
+      if (!best?.text || $(t) !== el || el.value.trim()) return;
+      el.value = best.text;
+      const note = document.querySelector(`[data-draft-note="${t}"]`);
+      if (t === "answer-input" && canTell()) { if (await autoSave()) { renderInterview(); toast("지난번에 저장되지 않은 말씀을 찾아 자동으로 저장했습니다."); } return; }
+      if (note) { note.textContent = `⚠️ 저장하지 않은 말씀을 되살렸습니다 (${new Date(best.at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })}). 확인하시고 저장 버튼을 눌러 주세요.`; note.classList.remove("hidden"); }
+    },
+    // 이 책·이 분의 구술 임시저장 중 가장 최근 것의 질문 id
+    async findQuestion() {
+      if (!S.book) return null;
+      const pre = `${S.book.id}:${S.personId || ""}:answer-input:`;
+      let best = null;
+      try {
+        for (const k of Object.keys(localStorage)) {
+          if (!k.startsWith("storybook_draft:" + pre)) continue;
+          const d = JSON.parse(localStorage.getItem(k) || "null");
+          if (d?.text && (!best || d.at > best.at)) best = { q: k.slice(("storybook_draft:" + pre).length), at: d.at };
+        }
+      } catch {}
+      if (useSupabase && S.user) {
+        try {
+          const { data } = await db.from("story_drafts").select("draft_key,updated_at").eq("user_id", S.user.id).eq("book_id", S.book.id).like("draft_key", pre + "%").order("updated_at", { ascending: false }).limit(1);
+          const r = data?.[0]; if (r && (!best || new Date(r.updated_at).getTime() > best.at)) best = { q: r.draft_key.slice(pre.length), at: 0 };
+        } catch {}
+      }
+      return best?.q || null;
+    },
+    flushAll() { for (const t of Object.keys(this.ctx)) if ($(t)) this.save(t, true); },
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) Draft.flushAll();
+    else if (Rec.active && Rec.recognition && !Rec.dict) { Rec.keepAwake(true); Rec.restarts = 0; Rec.restartLater(); }
+  });
+  window.addEventListener("pagehide", () => Draft.flushAll());
+  let draftInputT = null;
+  function draftInput(t) { clearTimeout(draftInputT); draftInputT = setTimeout(() => Draft.save(t), 800); }
   async function uploadAudio(audio) {
     if (!audio) return { audio_file_id: null, audio_seconds: null };
     const ext = audio.type.includes("mp4") ? "m4a" : audio.type.includes("ogg") ? "ogg" : "webm";
@@ -202,7 +304,8 @@ const inPreview = window.top !== window;
       <div class="flex items-center justify-between mb-2">
         <span data-rec-status="${targetId}" class="hidden text-red-600 font-bold text-lg animate-pulse">● 지금 말씀을 듣고 있습니다...</span>
       </div>
-      <textarea id="${targetId}" rows="${rows}" placeholder="${esc(placeholder)}"
+      <p data-draft-note="${targetId}" class="hidden mb-2 p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 font-bold"></p>
+      <textarea id="${targetId}" rows="${rows}" placeholder="${esc(placeholder)}" oninput="App.draftInput('${targetId}')"
         class="a-text w-full p-5 rounded-2xl bg-[#FAF6F0] border-2 border-[#E2D5C3] focus:border-[#B45309] focus:bg-white focus:outline-none text-[#1F1916] resize-none"></textarea>
       <button id="${btnId}" onclick="App.mic('${targetId}','${btnId}')"
         class="mt-4 w-full py-6 px-6 rounded-2xl bg-[#B91C1C] text-white font-black text-2xl sm:text-3xl shadow-lg flex items-center justify-center gap-3 transition">
@@ -275,7 +378,7 @@ const inPreview = window.top !== window;
       }
     }
   }
-  function goHome() { if (!S.user) return; Rec.discard(); S.book = null; localStorage.removeItem("storybook_last_book"); $("hdr-title").textContent = "이야기책"; renderHome(); }
+  function goHome() { if (!S.user) return; autoSave(); Rec.discard(); S.book = null; localStorage.removeItem("storybook_last_book"); $("hdr-title").textContent = "이야기책"; renderHome(); }
   function renderHome() {
     $("tabs").classList.add("hidden");
     $("view").innerHTML = `
@@ -338,7 +441,11 @@ const inPreview = window.top !== window;
     S.elderPreview = null;
     await loadBookData();
     if (S.book.my_role === "elder") { S.personId = S.book.elder_person_id; if (!savedFont()) setFont("l"); }
-    S.qIndex = 0; setTab(S.tab || "interview");
+    S.qIndex = 0;
+    // 저장 못 한 말씀이 있으면 그 질문으로 바로 감
+    const dq = await Draft.findQuestion();
+    if (dq) { const i = visibleQuestions().findIndex((x) => x.id === dq); if (i >= 0) { S.qIndex = i; setTimeout(() => toast("저장하지 않은 말씀이 있어 그 질문을 열었습니다."), 300); } }
+    setTab(S.tab || "interview");
   }
   async function loadBookData() {
     const bp = await q(db.from("book_people").select("*").eq("book_id", S.book.id));
@@ -458,7 +565,7 @@ const inPreview = window.top !== window;
   }
 
   function setTab(tab) {
-    Rec.discard(); speechSynthesis?.cancel?.(); clearTimeout(aiPoll);
+    autoSave(); Rec.discard(); speechSynthesis?.cancel?.(); clearTimeout(aiPoll);
     if (isElder() && !["interview", "photos"].includes(tab)) tab = "interview";
     S.tab = tab;
     $("tabs").classList.remove("hidden");
@@ -474,7 +581,7 @@ const inPreview = window.top !== window;
     return `<label class="flex items-center gap-2 text-lg font-bold text-[#4A3525]">말씀하시는 분
       <select class="field !w-auto" onchange="${onchange}">${S.people.map((p) => `<option value="${p.id}" ${p.id === S.personId ? "selected" : ""}>${esc(p.name)} (${esc(honor(p))})</option>`).join("")}</select></label>`;
   }
-  function pickPerson(id) { S.personId = id; setTab(S.tab); }
+  function pickPerson(id) { autoSave(); S.personId = id; setTab(S.tab); }
 
   // ---------------------------------------------------------------- 🎙️ 구술
   function visibleQuestions() {
@@ -496,6 +603,7 @@ const inPreview = window.top !== window;
     const ch = S.chapters.find((c) => c.id === cq.chapter_id);
     const prev = (await q(db.from("stories").select("*").eq("question_id", cq.id).order("told_at"))).filter((x) => !isHidden(x));
     if (S.prevQid !== cq.id) { S.prevQid = cq.id; S.prevOpen = false; }
+    Draft.ctx["answer-input"] = cq.id;
     if (cq.status === "pending" && canTell()) markQ(cq, "asked").catch(() => {});
     let photo = null;
     if (cq.photo_id) photo = (await q(db.from("photos").select("*").eq("id", cq.photo_id)))[0];
@@ -528,6 +636,7 @@ const inPreview = window.top !== window;
       <section class="card p-6 sm:p-8 !border-[#D8C7B0]">
         <div class="text-xl font-bold text-[#5C4033] mb-1">📝 ${esc(honor(curPerson()))}께서 말씀하신 내용</div>
         ${micBlock("answer-input", "아래 빨간색 [말씀 시작하기] 버튼을 누르시고 편하게 옛날이야기를 들려주세요. 말씀하신 내용이 이곳에 큰 글씨로 적힙니다.")}
+        <p class="text-sm text-[#6B5B4E] mt-2">💾 말씀은 [멈추기]를 누르거나 다른 질문·화면으로 넘어갈 때 자동으로 저장됩니다. 받아쓰는 도중에도 몇 초마다 임시로 보관됩니다.</p>
         <details class="mt-3 text-base"><summary class="cursor-pointer text-[#6B5B4E]">시기·장소 적기 (선택)</summary>
           <div class="grid sm:grid-cols-2 gap-3 mt-2"><input id="ans-period" class="field" placeholder="시기 (예: 1965년 봄, 스무 살 때)"><input id="ans-place" class="field" placeholder="장소 (예: 부산 영도)"></div>
         </details>
@@ -535,7 +644,7 @@ const inPreview = window.top !== window;
       <section class="grid grid-cols-1 sm:grid-cols-3 gap-3 pb-4">
         <button onclick="App.prevQ()" class="btn btn-soft text-xl py-5">⬅️ 이전 질문</button>
         <button onclick="App.skipQ()" class="btn btn-soft text-xl py-5">건너뛰기</button>
-        <button onclick="App.saveAnswer()" class="btn btn-main text-xl py-5">이야기 저장하고 다음 ➡️</button>
+        <button onclick="App.nextQ()" class="btn btn-main text-xl py-5">다음 질문 ➡️</button>
       </section>
       ${prev.length ? `<section id="prev-box" class="card p-5 !border-[#C9DDCF] prev-box${S.prevOpen ? " open" : ""}">
         <div class="font-bold text-[#1E6B43] mb-2">📝 전에 하신 말씀 (${prev.length})${prev.length > 1 ? ` <span class="text-sm font-normal text-[#6B5B4E]">· 최근 말씀부터</span>` : ""}</div>
@@ -545,6 +654,7 @@ const inPreview = window.top !== window;
       </section>` : ""}
       ${canEdit() ? `<div class="flex justify-center pb-6"><button onclick="App.openAddQuestion()" class="btn btn-amber">➕ 가족 질문 추가</button></div>` : ""}`;
     hydrateMedia(v);
+    Draft.restore("answer-input");
   }
   function togglePrev() {
     S.prevOpen = !S.prevOpen;
@@ -554,25 +664,47 @@ const inPreview = window.top !== window;
     $("prev-toggle").textContent = S.prevOpen ? "▲ 접기" : `▼ 전체 보기${n > 1 ? ` (${n}개)` : ""}`;
   }
   function speakQ() { const t = $("q-text"); if (t) speak(t.textContent); }
-  async function saveAnswer() {
-    const list = visibleQuestions(), cq = list[S.qIndex];
-    const text = $("answer-input").value.trim();
-    if (text) {
-      if (!canTell()) return toast("'보기' 권한으로는 저장할 수 없습니다.");
-      const audio = await Rec.finish("answer-input");
-      const a = await uploadAudio(audio);
-      await q(db.from("stories").insert({
-        person_id: S.personId, question_id: cq.id, photo_id: cq.photo_id || null, transcript: text,
-        period_text: $("ans-period").value.trim() || null, place_text: $("ans-place").value.trim() || null,
-        told_at: new Date().toISOString(), recorded_by: S.user.id, ...a,
-      }), "저장 실패");
-      await markQ(cq, "answered");
-      toast(`${honor(curPerson())}의 소중한 이야기가 저장되었습니다!`);
-    } else Rec.discard();
-    if (S.qIndex < list.length - 1) S.qIndex++; else if (text) toast("준비된 질문을 모두 마쳤습니다. 📚 모음에서 확인해 주세요!");
+  // 자동 저장: 마이크를 멈추거나, 다른 질문·화면으로 넘어갈 때, 지난번 못 저장한 말씀을 되살렸을 때 바로 말씀으로 저장.
+  // 글자를 화면에서 즉시 떼어 와서(스냅샷) 저장하므로 여러 번 불려도 두 번 저장되지 않음.
+  let saveChain = Promise.resolve(false);
+  function autoSave() {
+    const el = $("answer-input");
+    if (!el || !S.book || !canTell()) return saveChain;
+    if (Rec.active && Rec.targetId === "answer-input") Rec.stop();
+    const text = el.value.trim(), qid = Draft.ctx["answer-input"], cq = S.questions.find((x) => x.id === qid);
+    if (!text || !cq) return saveChain;
+    const snap = { text, cq, personId: S.personId, key: Draft.key("answer-input"),
+      period: $("ans-period")?.value.trim() || null, place: $("ans-place")?.value.trim() || null };
+    Draft.put(snap.key, el.value);
+    el.value = ""; Rec.finalText = "";
+    const run = async () => {
+      try {
+        await q(db.from("stories").insert({
+          person_id: snap.personId, question_id: snap.cq.id, photo_id: snap.cq.photo_id || null, transcript: snap.text,
+          period_text: snap.period, place_text: snap.place, told_at: new Date().toISOString(), recorded_by: S.user.id,
+          audio_file_id: null, audio_seconds: null,
+        }), "자동 저장 실패");
+      } catch (e) { Draft.put(snap.key, snap.text); const cur = $("answer-input"); if (cur && Draft.ctx["answer-input"] === snap.cq.id && !cur.value.trim()) cur.value = snap.text; return false; }
+      Draft.drop(snap.key);
+      if (snap.cq.status !== "answered") await markQ(snap.cq, "answered").catch(() => {});
+      toast(`✓ ${honor(curPerson())}의 말씀을 자동으로 저장했습니다.`);
+      return true;
+    };
+    return (saveChain = saveChain.then(run, run));
+  }
+  // 마이크를 멈추면 바로 저장하고 같은 질문에 머묾 (더 하실 말씀은 새 기록으로 이어짐)
+  async function onMicStopped(t) {
+    if (t === "answer-input") { if (await autoSave()) renderInterview(); }
+    else if (t === "photo-comment" && Draft.ctx["photo-comment"] && $("photo-comment")?.value.trim()) savePhotoComment(Draft.ctx["photo-comment"]);
+  }
+  async function nextQ() {
+    await autoSave(); Rec.discard();
+    const list = visibleQuestions();
+    if (S.qIndex < list.length - 1) S.qIndex++; else toast("마지막 질문입니다. 📚 모음에서 모인 말씀을 보실 수 있습니다.");
     renderInterview();
   }
   async function skipQ() {
+    if (await autoSave()) return nextQ(); // 말씀이 있었으면 건너뛰기 대신 저장하고 다음으로
     const list = visibleQuestions(), cq = list[S.qIndex];
     Rec.discard();
     let moved = false;
@@ -582,8 +714,8 @@ const inPreview = window.top !== window;
     renderInterview();
   }
   // 장을 고르면 그 장에서 아직 답하지 않은 첫 질문으로 (모두 답했으면 그 장 첫 질문)
-  function jumpToChapter(cid) {
-    Rec.discard();
+  async function jumpToChapter(cid) {
+    await autoSave(); Rec.discard();
     const list = visibleQuestions(), inCh = list.filter((x) => (x.chapter_id || "") === cid);
     const target = inCh.find((x) => x.status !== "answered") || inCh[0];
     if (target) { S.qIndex = list.indexOf(target); renderInterview(); return; }
@@ -591,7 +723,7 @@ const inPreview = window.top !== window;
     if (canEdit()) { toast("이 장에는 아직 질문이 없습니다. 질문을 넣어 주세요."); openAddQuestion({ chapterId: cid || null }); }
     else toast("이 장에는 아직 질문이 없습니다.");
   }
-  function prevQ() { Rec.discard(); if (S.qIndex > 0) { S.qIndex--; renderInterview(); } else toast("첫 번째 질문입니다."); }
+  async function prevQ() { await autoSave(); Rec.discard(); if (S.qIndex > 0) { S.qIndex--; renderInterview(); } else toast("첫 번째 질문입니다."); }
 
   function chapterOptions(selected) {
     return `<option value="">장 미정</option>` + S.chapters.map((c, i) => `<option value="${c.id}" ${c.id === selected ? "selected" : ""}>제${i + 1}장. ${esc(c.title)}</option>`).join("");
@@ -637,7 +769,8 @@ const inPreview = window.top !== window;
   async function deleteQuestion(id) {
     await q(db.from("questions").delete().eq("id", id)); await loadBookData(); openAddQuestion(); toast("질문을 지웠습니다.");
   }
-  function jumpToQ(id) {
+  async function jumpToQ(id) {
+    await autoSave();
     const qq = S.questions.find((x) => x.id === id);
     if (qq?.person_id) S.personId = qq.person_id;
     closeModal(); S.tab = "interview";
@@ -727,6 +860,7 @@ const inPreview = window.top !== window;
 
   async function openPhoto(id) {
     Rec.discard();
+    Draft.ctx["photo-comment"] = id;
     const p = (await q(db.from("photos").select("*").eq("id", id)))[0];
     if (!p) return toast("사진을 찾지 못했습니다.");
     const links = await q(db.from("photo_people").select("*").eq("photo_id", id));
@@ -778,6 +912,7 @@ const inPreview = window.top !== window;
         </section>
       </div>`);
     hydrateMedia($("modal-box"));
+    Draft.restore("photo-comment");
   }
   function pickPersonSilently(id) { S.personId = id; }
   async function savePhotoComment(photoId) {
@@ -786,6 +921,7 @@ const inPreview = window.top !== window;
     const audio = await Rec.finish("photo-comment");
     const a = await uploadAudio(audio);
     await q(db.from("stories").insert({ person_id: S.personId, photo_id: photoId, transcript: text, told_at: new Date().toISOString(), recorded_by: S.user.id, ...a }), "저장 실패");
+    Draft.clear("photo-comment");
     toast("사진 이야기가 저장되었습니다!");
     openPhoto(photoId); if (S.tab === "photos") renderPhotos();
   }
@@ -1157,7 +1293,7 @@ const inPreview = window.top !== window;
     toast(r === "linked" ? "어르신 계정과 연결했습니다." : r === "waiting" ? "저장했습니다. 어르신이 이 이메일로 처음 로그인하시면 연결됩니다." : "어르신 로그인을 지웠습니다.");
     await loadBookData(); renderSettings();
   }
-  function startElderPreview(personId) { S.elderPreview = true; S.personId = personId; S.qIndex = 0; setTab("interview"); }
+  function startElderPreview(personId) { autoSave(); S.elderPreview = true; S.personId = personId; S.qIndex = 0; setTab("interview"); }
   function endElderPreview() { S.elderPreview = null; $("elder-banner")?.remove(); setTab("settings"); }
   async function invite() {
     const email = $("inv-email").value.trim(); if (!email) return toast("이메일을 넣어 주세요.");
@@ -1207,7 +1343,7 @@ const inPreview = window.top !== window;
     openEditStory, saveStoryEdit: once("saveStoryEdit", saveStoryEdit), revertStoryEdit: once("revertStoryEdit", revertStoryEdit), hideStory: once("hideStory", hideStory), restoreStory: once("restoreStory", restoreStory),
     moveStory: once("moveStory", moveStory), moveQuestion: once("moveQuestion", moveQuestion), deleteChapter: once("deleteChapter", deleteChapter),
     goHome, openBook, createBook: once("createBook", createBook), setTab, pickPerson, pickPersonSilently, setFont, logout, sendLogin, closeModal,
-    mic: (t, b) => Rec.toggle(t, b), speakQ, togglePrev, archSec, archCard, archAll, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
+    mic: (t, b) => Rec.toggle(t, b), speakQ, draftInput, togglePrev, archSec, archCard, archAll, nextQ: once("nextQ", nextQ), saveAnswer: once("nextQ", nextQ), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
     uploadPhotos: once("uploadPhotos", uploadPhotos), openPhoto, savePhotoComment: once("savePhotoComment", savePhotoComment), savePhotoInfo: once("savePhotoInfo", savePhotoInfo), deletePhoto, followUp, copyAll, downloadTxt,
     saveBook, saveChapters, setElderLogin, startElderPreview, endElderPreview, addChapter: once("addChapter", addChapter), moveChapter, addPerson: once("addPerson", addPerson), invite: once("invite", invite), importOld: once("importOld", importOld), _parseOldTxt: parseOldTxt,
     openAi, _showRun: showRun, saveBlueprint: once("saveBlueprint", saveBlueprint), startAi: once("startAi", startAi), addAiQuestion,
