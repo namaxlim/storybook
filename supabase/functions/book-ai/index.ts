@@ -273,7 +273,7 @@ async function followup(sb: SupabaseClient, userId: string, bookId: string, stor
     `말씀: ${cut(story.transcript, 4000)}`,
   ].filter(Boolean).join("\n");
 
-  const opts: AskOpts = { system: INTERVIEWER_SKILL + "\n\n" + FOLLOWUP_TASK, schema: FOLLOWUP_SCHEMA, maxTokens: 4000, effort: "low" };
+  const opts: AskOpts = { system: INTERVIEWER_SKILL + "\n\n" + FOLLOWUP_TASK, schema: FOLLOWUP_SCHEMA, maxTokens: 8000, effort: "low" };
   const out = useGemini() ? await askGemini([{ text }], opts) : await askClaude([{ text }], opts);
   const r = out.result;
   if (!r?.should_ask || !String(r.text || "").trim()) return { status: 200, body: { skipped: "ai", reason: r?.reason ?? "" } };
