@@ -516,7 +516,7 @@ const inPreview = window.top !== window;
         <div class="flex items-center justify-between mb-2 gap-2 flex-wrap">
           <span class="font-bold text-[#8C6D53]">오늘 여쭙는 말씀</span>
           <span class="flex gap-1.5">
-            ${cq.source !== "blueprint" ? `<span class="px-2.5 py-0.5 rounded-lg bg-[#FEF3C7] text-[#92400E] text-sm font-bold border border-[#F59E0B]">✨ ${esc(LABEL.source[cq.source])}</span>` : ""}
+            ${cq.source !== "blueprint" ? `<span class="px-2.5 py-0.5 rounded-lg bg-[#FEF3C7] text-[#92400E] text-sm font-bold border border-[#F59E0B]">✨ ${esc(cq.source === "ai" && cq.from_story_id ? "AI 꼬리 질문" : LABEL.source[cq.source])}</span>` : ""}
             ${cq.status === "answered" ? `<span class="px-2.5 py-0.5 rounded-lg bg-green-50 text-green-800 text-sm font-bold border border-green-300">답변됨</span>` : ""}
             ${cq.status === "skipped" ? `<span class="px-2.5 py-0.5 rounded-lg bg-gray-100 text-gray-700 text-sm font-bold border">건너뜀</span>` : ""}
           </span>
@@ -561,16 +561,36 @@ const inPreview = window.top !== window;
       if (!canTell()) return toast("'보기' 권한으로는 저장할 수 없습니다.");
       const audio = await Rec.finish("answer-input");
       const a = await uploadAudio(audio);
-      await q(db.from("stories").insert({
+      const saved = await q(db.from("stories").insert({
         person_id: S.personId, question_id: cq.id, photo_id: cq.photo_id || null, transcript: text,
         period_text: $("ans-period").value.trim() || null, place_text: $("ans-place").value.trim() || null,
         told_at: new Date().toISOString(), recorded_by: S.user.id, ...a,
-      }), "저장 실패");
+      }).select().single(), "저장 실패");
       await markQ(cq, "answered");
       toast(`${honor(curPerson())}의 소중한 이야기가 저장되었습니다!`);
+      // 🤖 꼬리 질문: AI 가 방금 말씀에서 이어 여쭐 질문을 만들면 그 질문을 바로 다음에 띄움
+      const fq = await makeFollowup(saved?.id);
+      if (fq) {
+        const i = visibleQuestions().findIndex((x) => x.id === fq.id);
+        if (i >= 0) { S.qIndex = i; renderInterview(); return; }
+      }
     } else Rec.discard();
     if (S.qIndex < list.length - 1) S.qIndex++; else if (text) toast("준비된 질문을 모두 마쳤습니다. 📚 모음에서 확인해 주세요!");
     renderInterview();
+  }
+  async function makeFollowup(storyId) {
+    if (!useSupabase || !storyId) return null;
+    $("view").insertAdjacentHTML("afterbegin", `<div id="fq-wait" class="card p-5 text-xl font-bold text-[#92400E] text-center">🤖 방금 말씀을 듣고 이어서 여쭐 말씀을 생각하고 있어요...</div>`);
+    $("fq-wait")?.scrollIntoView({ block: "center", behavior: "smooth" });
+    try {
+      const call = db.functions.invoke("book-ai", { body: { mode: "followup", book_id: S.book.id, story_id: storyId } });
+      const r = await Promise.race([call, new Promise((res) => setTimeout(() => res({ data: null, error: "timeout" }), 30000))]);
+      const nq = r?.data?.question;
+      if (!nq) return null; // 키 없음·시간 초과·AI 가 쉬어 가자고 함 → 원래 다음 질문으로
+      if (!S.questions.some((x) => x.id === nq.id)) await loadBookData();
+      return nq;
+    } catch { return null; }
+    finally { $("fq-wait")?.remove(); }
   }
   async function skipQ() {
     const list = visibleQuestions(), cq = list[S.qIndex];
@@ -960,6 +980,7 @@ const inPreview = window.top !== window;
         <textarea id="bp-rules" class="field" rows="3" placeholder="예: 경상도 말씨를 좋아하심. 손주 이야기를 하면 신이 나심. 짧게 여쭤야 함.">${esc(bp?.interview_rules)}</textarea>
         <label class="font-bold">피할 이야기 (AI 가 절대 묻지 않음)</label>
         <textarea id="bp-avoid" class="field" rows="2" placeholder="예: 큰아들 사고 이야기, 사업 실패">${esc(bp?.avoid_topics)}</textarea>
+        <label class="flex items-center gap-2 text-lg font-bold"><input id="bp-autofq" type="checkbox" class="w-5 h-5" ${bp?.intake?.auto_followup === false ? "" : "checked"}> 말씀을 저장하면 AI 가 꼬리 질문을 만들어 바로 다음에 여쭙기</label>
         <button class="btn btn-brown" onclick="App.saveBlueprint()">질문 방식 저장</button>
       </section>
       <section class="card p-6 space-y-3">
@@ -979,9 +1000,9 @@ const inPreview = window.top !== window;
     const rules = $("bp-rules").value.trim(), avoid = $("bp-avoid").value.trim() || null;
     const cur = await latestBlueprint();
     // 설계도는 고칠 때마다 새 판(version)으로 쌓아 둡니다 (예전 판은 is_current=false 로 남음)
-    await q(db.from("blueprints").insert({ book_id: S.book.id, version: (cur?.version || 0) + 1, intake: cur?.intake || {}, interview_rules: rules,
+    await q(db.from("blueprints").insert({ book_id: S.book.id, version: (cur?.version || 0) + 1, intake: { ...(cur?.intake || {}), auto_followup: $("bp-autofq").checked }, interview_rules: rules,
       writing_style: cur?.writing_style || "", avoid_topics: avoid, created_by: "family" }), "저장 실패");
-    toast("질문 방식을 저장했습니다. 다음 분석부터 반영됩니다.");
+    toast("질문 방식을 저장했습니다. 다음 질문부터 반영됩니다.");
   }
   async function startAi() {
     $("ai-go").disabled = true;
