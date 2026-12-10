@@ -495,6 +495,7 @@ const inPreview = window.top !== window;
     const cq = list[S.qIndex];
     const ch = S.chapters.find((c) => c.id === cq.chapter_id);
     const prev = (await q(db.from("stories").select("*").eq("question_id", cq.id).order("told_at"))).filter((x) => !isHidden(x));
+    if (S.prevQid !== cq.id) { S.prevQid = cq.id; S.prevOpen = false; }
     if (cq.status === "pending" && canTell()) markQ(cq, "asked").catch(() => {});
     let photo = null;
     if (cq.photo_id) photo = (await q(db.from("photos").select("*").eq("id", cq.photo_id)))[0];
@@ -524,11 +525,6 @@ const inPreview = window.top !== window;
         <p id="q-text" class="q-text serif font-bold text-[#1F1916] tracking-tight">${esc(fill(cq.text))}</p>
         ${canEdit() ? `<div class="mt-3">${chapterSelect(cq.chapter_id, `App.moveQuestion('${cq.id}', this.value)`, "이 질문의 장 (말씀도 함께 옮김)")}</div>` : ""}
       </section>
-      ${prev.length ? `<section class="card p-5 !border-[#C9DDCF]">
-        <div class="font-bold text-[#1E6B43] mb-2">📝 전에 하신 말씀 (${prev.length})</div>
-        ${prev.map((s) => `<p class="text-lg whitespace-pre-wrap bg-[#F4FAF6] p-3 rounded-xl mb-2">${esc(shownText(s))} <span class="text-sm text-[#6B5B4E]">· ${fmtDate(s.told_at)}${isEdited(s) ? " · ✏️ 다듬음" : ""}</span> ${storyTools(s)}</p>`).join("")}
-        <p class="text-sm text-[#6B5B4E]">더 하실 말씀이 있으면 아래에 이어서 남기시면 새 기록으로 더해집니다. (원본은 고치지 않습니다)</p>
-      </section>` : ""}
       <section class="card p-6 sm:p-8 !border-[#D8C7B0]">
         <div class="text-xl font-bold text-[#5C4033] mb-1">📝 ${esc(honor(curPerson()))}께서 말씀하신 내용</div>
         ${micBlock("answer-input", "아래 빨간색 [말씀 시작하기] 버튼을 누르시고 편하게 옛날이야기를 들려주세요. 말씀하신 내용이 이곳에 큰 글씨로 적힙니다.")}
@@ -541,8 +537,21 @@ const inPreview = window.top !== window;
         <button onclick="App.skipQ()" class="btn btn-soft text-xl py-5">건너뛰기</button>
         <button onclick="App.saveAnswer()" class="btn btn-main text-xl py-5">이야기 저장하고 다음 ➡️</button>
       </section>
+      ${prev.length ? `<section id="prev-box" class="card p-5 !border-[#C9DDCF] prev-box${S.prevOpen ? " open" : ""}">
+        <div class="font-bold text-[#1E6B43] mb-2">📝 전에 하신 말씀 (${prev.length})${prev.length > 1 ? ` <span class="text-sm font-normal text-[#6B5B4E]">· 최근 말씀부터</span>` : ""}</div>
+        ${prev.slice().reverse().map((s, i) => `<div class="prev-item${i ? " prev-more" : ""} bg-[#F4FAF6] p-3 rounded-xl mb-2"><p class="prev-text text-lg whitespace-pre-wrap">${esc(shownText(s))}</p><div class="text-sm text-[#6B5B4E] mt-1">${fmtDate(s.told_at)}${isEdited(s) ? " · ✏️ 다듬음" : ""} ${storyTools(s)}</div></div>`).join("")}
+        <button onclick="App.togglePrev()" class="btn btn-soft w-full py-3 mt-1" id="prev-toggle">${S.prevOpen ? "▲ 접기" : `▼ 전체 보기${prev.length > 1 ? ` (${prev.length}개)` : ""}`}</button>
+        <p class="text-sm text-[#6B5B4E] mt-2">더 하실 말씀이 있으면 위에서 [말씀 시작하기]로 남기시면 새 기록으로 더해집니다. (원본은 고치지 않습니다)</p>
+      </section>` : ""}
       ${canEdit() ? `<div class="flex justify-center pb-6"><button onclick="App.openAddQuestion()" class="btn btn-amber">➕ 가족 질문 추가</button></div>` : ""}`;
     hydrateMedia(v);
+  }
+  function togglePrev() {
+    S.prevOpen = !S.prevOpen;
+    const box = $("prev-box"); if (!box) return;
+    box.classList.toggle("open", S.prevOpen);
+    const n = box.querySelectorAll(".prev-item").length;
+    $("prev-toggle").textContent = S.prevOpen ? "▲ 접기" : `▼ 전체 보기${n > 1 ? ` (${n}개)` : ""}`;
   }
   function speakQ() { const t = $("q-text"); if (t) speak(t.textContent); }
   async function saveAnswer() {
@@ -1172,7 +1181,7 @@ const inPreview = window.top !== window;
     openEditStory, saveStoryEdit: once("saveStoryEdit", saveStoryEdit), revertStoryEdit: once("revertStoryEdit", revertStoryEdit), hideStory: once("hideStory", hideStory), restoreStory: once("restoreStory", restoreStory),
     moveStory: once("moveStory", moveStory), moveQuestion: once("moveQuestion", moveQuestion), deleteChapter: once("deleteChapter", deleteChapter),
     goHome, openBook, createBook: once("createBook", createBook), setTab, pickPerson, pickPersonSilently, setFont, logout, sendLogin, closeModal,
-    mic: (t, b) => Rec.toggle(t, b), speakQ, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
+    mic: (t, b) => Rec.toggle(t, b), speakQ, togglePrev, saveAnswer: once("saveAnswer", saveAnswer), skipQ: once("skipQ", skipQ), prevQ, jumpToChapter, openAddQuestion, addQuestion: once("addQuestion", addQuestion), deleteQuestion, jumpToQ,
     uploadPhotos: once("uploadPhotos", uploadPhotos), openPhoto, savePhotoComment: once("savePhotoComment", savePhotoComment), savePhotoInfo: once("savePhotoInfo", savePhotoInfo), deletePhoto, followUp, copyAll, downloadTxt,
     saveBook, saveChapters, setElderLogin, startElderPreview, endElderPreview, addChapter: once("addChapter", addChapter), moveChapter, addPerson: once("addPerson", addPerson), invite: once("invite", invite), importOld: once("importOld", importOld), _parseOldTxt: parseOldTxt,
     openAi, _showRun: showRun, saveBlueprint: once("saveBlueprint", saveBlueprint), startAi: once("startAi", startAi), addAiQuestion,
